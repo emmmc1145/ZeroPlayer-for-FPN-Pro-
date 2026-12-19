@@ -43,6 +43,7 @@ fonts/
 ## 从源码构建
 
 使用 ESP-IDF 6.1.1、Node.js 和 npm。工程已固定目标 `esp32s31`，包含 LVGL 8.4 和本地组件；首次构建需联网获取 FreeType 和 JPEG 组件。
+请确保解码库组件等也安装完成，附在文字末尾
 
 仓库不分发系统字体。先准备一份有权使用、含中文字符的 TTF，替换下方字体路径，在已激活 ESP-IDF 的终端中从项目根目录运行：
 
@@ -67,6 +68,8 @@ idf.py build
 
 ## 使用的部分第三方库
 https://github.com/kanfandelong/espaudiocore
+
 https://github.com/espressif/esp-adf-libs/blob/master/esp_new_jpeg
+
 https://github.com/espressif/esp-iot-solution/tree/master/components/display/tools/esp_lvgl_adapter
 
