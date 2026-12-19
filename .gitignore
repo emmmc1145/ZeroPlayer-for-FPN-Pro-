@@ -1,0 +1,14 @@
+/build/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/node_modules/
+/build_symbols.txt
+/main/ui/font_menu_30.c
+/*.bin
+/*.elf
+/*.log
+*.ttf
+*.otf
+.env
+.vscode/

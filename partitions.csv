@@ -1,0 +1,6 @@
+# Name,   Type, SubType, Offset,   Size,      Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+factory,  app,  factory, 0x10000,  0x800000,
+spiffs,   data, spiffs,  0x810000, 0x200000,
+assets,   data, 0x40,    0xa10000, 0x5e0000,
+coredump, data, coredump,0xff0000, 0x10000,

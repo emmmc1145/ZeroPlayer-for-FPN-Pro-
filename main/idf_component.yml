@@ -1,0 +1,11 @@
+dependencies:
+  # FreeType 2.15.0：LVGL 的 freetype 字体驱动（src/font/freetype）需要外部
+  # FreeType 库提供 ft2build.h / libfreetype.a。由 components/lvgl 的
+  # env_support/cmake/esp.cmake 在 CONFIG_LV_USE_FREETYPE=y 时链接进来。
+  espressif/freetype:
+    version: ^2.15.0
+  # esp_new_jpeg：软件 JPEG 解码（封面等静态图）。
+  # 必须用 1.0.x：0.5/0.6 的 targets 列表里没有 esp32s31，组件管理器会直接拒绝解析；
+  # 1.0.1 起才声明支持 esp32s31。硬件 JPEG codec（esp_driver_jpeg）只留给 MJPEG 视频用。
+  espressif/esp_new_jpeg:
+    version: ^1.0.1

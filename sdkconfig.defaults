@@ -1,0 +1,171 @@
+# ESP32-S31 + LVGL 8.4 音乐播放器 —— 默认工程配置
+#
+# 生效方式：首次构建（或改了本文件后）用
+#   idf.py set-target esp32s31        # 首次
+#   idf.py reconfigure && idf.py build # 之后
+# 注意：已存在的 sdkconfig 优先级高于本文件（增量构建时新配置不会生效、也不报错），
+# 只认本文件的正确姿势是重新 configure（idf.py fullclean 后再 build）。
+
+# ---------------- Flash / 下载 ----------------
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# S31 是 IDF 6.1 的 preview 目标，默认会把 NO_STUB 打开，
+# 那样 esptool 只能走 ROM loader 的 1KB 小块写（刷 1MB+ 要几分钟）。
+# S31 的下载 stub 实测可用，显式关掉 NO_STUB 以获得 64KB 块写。
+CONFIG_ESPTOOLPY_NO_STUB=n
+
+# ---------------- PSRAM（板载 16MB Octal，200MHz）----------------
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
+
+# ---------------- 系统 ----------------
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
+CONFIG_FREERTOS_HZ=1000
+# 主任务栈 16KB：启用 FreeType 后，app_main 里"持锁渲染首帧"那条链
+# app_main → lv_refr_now → LVGL 绘制 → FreeType 光栅化 的栈需求超过 8KB
+# （参考项目实测 8KB 时溢出 12.6KB 跌进 .bss，把别的模块静态量写坏）。
+# 这个栈只在 app_main 期间占用，app_main 返回后随任务一起释放。
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+# IDF 6.x 起"孤立段"默认当成错误；本工程按警告处理，便于发现放错位置的代码
+CONFIG_COMPILER_ORPHAN_SECTIONS_WARNING=y
+
+# ---------------- 分区表 ----------------
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# ---------------- LVGL 8.4 ----------------
+# 配置全部走 Kconfig（LV_CONF_SKIP=y 是 LVGL Kconfig 的默认值），不提供 lv_conf.h。
+# ⚠ 不要在 components/ 或 main/ 下放 lv_conf.h：lvgl 组件的 include 路径里有
+#   ${LVGL_ROOT_DIR}/..（= components/），放了会被 LVGL 当成用户配置抢先生效。
+CONFIG_LV_CONF_SKIP=y
+CONFIG_LV_USE_LARGE_COORD=y
+
+# 颜色：只保留 RGB565（屏是 RGB565，QSPI 一次搬 16bit）
+CONFIG_LV_COLOR_DEPTH_16=y
+
+# 刷新周期 16ms（约 60Hz），DPI 160（460px 屏的文字尺寸比较舒服）
+CONFIG_LV_DISP_DEF_REFR_PERIOD=16
+CONFIG_LV_DPI_DEF=160
+
+# 节拍：交给 esp_lvgl_adapter 的 esp_timer 周期回调喂 lv_tick_inc()，
+# 不能再开 LV_TICK_CUSTOM —— 8.4 开了 custom tick 时 lv_tick_inc() 根本不编译，
+# 适配器的 tick 回调会链接失败；而且两套 tick 源同时存在会互相打架。
+# CONFIG_LV_TICK_CUSTOM is not set
+
+# 分配器：不用 LVGL 内置池，改用 C 库 malloc（系统堆，可溢出到 PSRAM）。
+# 内置池是一整块固定内部 RAM，FreeType 打开 CJK 字体时会把 cmap/hmtx 等表
+# 缓存进来，很容易把内置池吃光 → panic → 插卡就反复重启。
+CONFIG_LV_MEM_CUSTOM=y
+CONFIG_LV_MEM_CUSTOM_INCLUDE="stdlib.h"
+
+# 正常使用不叠加 FPS / CPU，调试时可在 menuconfig 打开
+# CONFIG_LV_USE_PERF_MONITOR is not set
+
+# 不编译 LVGL 自带的 examples / demos（省 flash 与编译时间）
+# CONFIG_LV_BUILD_EXAMPLES is not set
+# CONFIG_LV_BUILD_DEMOS is not set
+
+# 字体（只开用得到的几档，每档都是位图字库，占 flash）
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_FONT_MONTSERRAT_26=y
+CONFIG_LV_FONT_MONTSERRAT_32=y
+CONFIG_LV_FONT_MONTSERRAT_40=y
+CONFIG_LV_FONT_DEFAULT_MONTSERRAT_16=y
+
+# ---------------- FreeType（从 SD 卡加载 .ttf）----------------
+# LVGL 的 freetype 驱动在 src/extra/libs/freetype/，真正的库是托管组件
+# espressif/freetype（见 main/idf_component.yml）。
+CONFIG_LV_USE_FREETYPE=y
+# 8.4 的 FreeType 走 FTC 缓存管理器：按字节预算，默认 16KB 对 CJK 太小。
+# 预算不能超过内部堆余量（启动后约 135KB）：写成 256KB 时预热曲名会把内部 RAM
+# 吃光，解码任务栈 / I2S DMA / SD DMA 分配失败 → 连续切歌后解码失败。
+CONFIG_LV_FREETYPE_CACHE_SIZE=49152
+CONFIG_LV_FREETYPE_SBIT_CACHE=y
+CONFIG_LV_FREETYPE_CACHE_FT_FACES=4
+CONFIG_LV_FREETYPE_CACHE_FT_SIZES=8
+
+# ---- 取模位图字体从 TF 卡读（lv_font_load 走 lv_fs，需要 stdio 盘符）----
+# 盘符 'A'（65）：lv_fs 路径 "A:/sdcard/fonts/ui26.bin" 映射到 stdio 的同名绝对路径。
+CONFIG_LV_USE_FS_STDIO=y
+CONFIG_LV_FS_STDIO_LETTER=65
+CONFIG_LV_FS_STDIO_PATH=""
+CONFIG_LV_FS_STDIO_CACHE_SIZE=8192
+# 卡上的位图字库有 2 万余字、3.3MB，字形位图偏移超过 1MB，
+# 必须开 LARGE 格式，否则偏移被截断 -> 每个字都取到错位的位图（满屏乱码）。
+CONFIG_LV_FONT_FMT_TXT_LARGE=y
+
+# ---- LVGL 调试日志 ----
+CONFIG_LV_USE_LOG=y
+CONFIG_LV_LOG_LEVEL_WARN=y
+CONFIG_LV_LOG_PRINTF=y
+# 驱动/对象/定时器的 user_data 字段（lvgl_port.c 的 lv_disp_drv_t.user_data 要用）
+CONFIG_LV_USE_USER_DATA=y
+
+# ---------------- SD 卡（SDMMC 4-bit）----------------
+# 目标时钟 40MHz = High Speed 模式上限，也是这块板的硬件天花板：
+#   >40MHz 只有 UHS-I（SDR50/104）能跑，需要 1.8V 信号与外部电源切换，
+#   硬件说明 §8 明确"不使用 UHS 模式"，所以不往上调。
+# 挂载时按 本值 → 40000 → 20000 自动回退，卡不支持高速也不会卡死。
+CONFIG_SD_CARD_MAX_FREQ_KHZ=40000
+# 启动时读 512KB 原始扇区测吞吐（只读不写），用于判断走线余量
+CONFIG_SD_CARD_BENCHMARK=y
+
+# ---------------- FAT 长文件名的 OEM 代码页 = 936（简中 GBK）----------------
+# 卡上的中文文件名以 UTF-16 长名保存，FatFS 的 f_readdir 会按 FF_CODE_PAGE 把它转成
+# OEM 多字节；默认 437（西欧）转不出来的汉字会变成 '?'，于是同一个名字再拿去做
+# fopen 就找不到文件（errno=2）—— 表现就是"中文名的歌全部起播失败"。
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_CODEPAGE_936=y
+# 文件名按 UTF-8 交给应用层（FF_LFN_UNICODE=2）。
+# 只改代码页 936 时，f_readdir() 返回的是 GBK 字节：fopen 能打开（FatFS 内部再转回去），
+# 但 LVGL 按 UTF-8 解码 → 中文歌名渲染成乱码/豆腐块。UTF-8 API 模式下两边都正确。
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+# CONFIG_FATFS_API_ENCODING_ANSI_OEM is not set
+# CONFIG_FATFS_CODEPAGE_437 is not set
+CONFIG_FATFS_CODEPAGE=936
+
+
+# ---------------- panic 现场保存（插卡反复重启时靠它事后取证）----------------
+# panic 时把栈帧写进 flash 的 coredump 分区（见 partitions.csv），
+# 之后即使串口连不上，也可以用 esptool 读 flash：idf.py coredump-info
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+# panic 后自动重启。需要停在原地取证时改成 CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y：
+# 芯片不重启，USB-Serial-JTAG 就不会反复重新枚举，串口一直在线抓完整现场。
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+
+# 在线音乐：扫码登录使用可信根证书和时间校验，TLS 缓冲放入外部 RAM。
+CONFIG_LV_USE_QRCODE=y
+CONFIG_LV_USE_PNG=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# CONFIG_ESP_TLS_INSECURE is not set
+CONFIG_ESPAUDIOCORE_PSRAM_REQUIRED=y
+CONFIG_ESPAUDIOCORE_VFS_BUFFER_SIZE=16384
+
+# ---- 双核分工：UI 全在 CPU0，解码/网络全在 CPU1 ----
+# CPU0：LVGL 任务（lvgl_port.c 的 LVGL_TASK_CORE）、触摸中断任务、按键任务、
+#       播放控制任务（music_player.c 的 MUSIC_CMD_TASK_CORE）、字形预热（跑在 LVGL 定时器里）
+# CPU1：音频解码（ESPAUDIOCORE_TASK_CORE）、封面解码（cover_art.c 的 COVER_TASK_CORE）、
+#       在线音乐请求（online_ui.c）、WiFi 协议栈
+# 这样最重的那块（软件渲染）不会被解码线程抢核，滚动/动画的帧时间才稳定。
+CONFIG_ESPAUDIOCORE_TASK_CORE=1
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_1=y
+
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=2
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_RX_BA_WIN=4
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=2048
+

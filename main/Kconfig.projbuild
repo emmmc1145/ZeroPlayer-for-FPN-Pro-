@@ -1,0 +1,68 @@
+# SD 卡 / 字体（FreeType）相关配置
+
+menu "SD 卡（SDMMC）"
+
+    config SD_CARD_MAX_FREQ_KHZ
+        int "SD 卡目标时钟（kHz）"
+        range 400 40000
+        default 40000
+        help
+            40MHz = SD High Speed 模式上限，也是本板的硬件天花板：更高只有
+            UHS-I（SDR50/104），需要 1.8V 信号与外部电源切换，硬件说明 §8
+            明确"不使用 UHS 模式"。挂载时按 本值 → 40000 → 20000 自动降频重试。
+
+    config SD_CARD_BENCHMARK
+        bool "启动时跑一次读吞吐量自测"
+        default y
+        help
+            读卡尾 512KB 原始扇区（只读不写、不碰 FAT），用来判断 PCB 走线余量。
+
+endmenu
+
+menu "字体（FreeType）"
+
+    config FONT_TTF_DIR
+        string "字体目录"
+        default "/sdcard/fonts"
+        help
+            存放 .ttf / .otf 的目录。启动时扫描该目录，自动挑一个字体加载。
+
+    config FONT_TTF_NAME
+        string "指定字体文件名（留空 = 自动挑选）"
+        default ""
+        help
+            只填文件名（如 SourceHanSansSC-Regular.otf），会与 FONT_TTF_DIR
+            拼接。留空时按"优先中文字体"的规则自动选。
+
+    config FONT_BITMAP_PATH
+	string "取模位图字体文件（放在 TF 卡上，不编进固件）"
+	default "/sdcard/fonts/ui26.bin"
+
+config FONT_TTF_SIZE
+        int "字号（px）"
+        range 8 128
+        default 24
+
+endmenu
+
+menu "音频播放（espaudiocore）"
+
+    config MUSIC_DIR
+        string "曲目目录"
+        default "/sdcard/music"
+        help
+             SD 卡上存放音频文件的目录。启动时扫描一次，按目录项顺序建播放列表；
+             UI 的上一首/下一首在这个列表里循环。
+
+endmenu
+
+menu "在线音乐（WiFi + 网易云接口）"
+
+    config ONLINE_CACHE_DIR
+        string "在线歌曲下载目录"
+        default "/sdcard/online"
+        help
+            下载的歌曲放在这里，不进 MUSIC_DIR（否则会被本地扫描当成常驻曲目）。
+            同一首再点一次会命中缓存直接播，不重复下载。
+
+endmenu
