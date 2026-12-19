@@ -1,15 +1,17 @@
 # ZeroPlayer for FPN Pro · ESP32-S31 随身音乐播放器
 
 面向 **POD NANO S31** 的触屏音乐播放器固件。可以离线浏览 SD 卡曲库，也可以连接 Wi-Fi 搜歌、边播边缓存。播放页把封面、曲目和同步歌词放在相邻屏幕，左右滑动就能切换。
+目前仍处于测试阶段，仅完成本地播放和在线播放的开发，后续会继续扩展功能。
+感谢由ZYFDroid开发的NightPlayer为本项目提供技术参考https://gitee.com/ZYFDroid/night-player-fake-pod-nano/
 
 ## 功能
-
+⚠️在线音乐仍处于测试阶段，可能会频繁更换服务器及接口调用方式，不保证百分百可用，可自行尝试替换为自己的网易云API接口
 | 模块 | 使用体验 |
 | --- | --- |
 | 本地音乐 | 按文件夹或播放列表浏览 MP3、FLAC、WAV、AAC、OGG 等音乐。曲库上限 10,000 首，虚拟列表按需绘制可见行。支持顺序、单曲循环和随机播放。 |
 | 在线音乐 | 搜索歌曲，通过环形缓冲区（RingBuf）流式播放，并可缓存到 SD 卡。依赖第三方服务 `music.api.yezau.com`，可用性取决于服务和曲目权限。 |
 | 封面与歌词 | 读取同名 LRC 歌词，随播放进度滚动。背景可选原图、压暗或模糊，当前歌词根据背景亮度和色调调整高亮颜色。 |
-| 本地均衡器 | 在音频解码后进行多段 EQ 调节。可选择预设或拖动竖直滑条，在 EQ 页长按上键约 5 秒保存到 NVS。 |
+| 本地均衡器 | 在音频解码后进行多段 EQ 调节。可选择预设或拖动竖直滑条 |
 | 时钟与定时停止 | 按板载 RTC 的时间停止播放。可手动调整时间，联网后自动校时，使用北京时间（UTC+8）。 |
 | 网络与启动 | 从设置或在线音乐进入 Wi-Fi 配置，连接成功后将凭据保存在设备 NVS。网络按需启停。默认开机显示播放列表，不自动播放。 |
 
@@ -32,9 +34,8 @@ SD 卡根目录示例（固件挂载点为 `/sdcard`）：
 music/
   专辑名/
     歌曲名.flac
-    歌曲名.lrc
 fonts/
-  Chinese.ttf
+  font.ttf（测试使用的是官方固件同个字体文件）
 ```
 
 建议在 `fonts/` 中放入含中文字符的 TTF 字体，界面通过 FreeType 加载。歌词与音频放在同一目录，文件名仅扩展名不同。
@@ -63,3 +64,9 @@ idf.py build
 - [硬件](main/core/hardware)：显示、触控、按键、时钟、SD 卡和音频输出。
 - [界面](main/ui)：播放器、虚拟列表、快捷面板与设置。
 - [组件](components)：本地驱动、LVGL 和音频解码组件。第三方代码的许可说明见各组件目录及 [解码库许可清单](components/espaudiocore/THIRD_PARTY_LICENSES)。
+
+## 使用的部分第三方库
+https://github.com/kanfandelong/espaudiocore
+https://github.com/espressif/esp-adf-libs/blob/master/esp_new_jpeg
+https://github.com/espressif/esp-iot-solution/tree/master/components/display/tools/esp_lvgl_adapter
+
