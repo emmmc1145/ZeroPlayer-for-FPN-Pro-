@@ -45,8 +45,9 @@ fonts/
 使用 ESP-IDF 6.1.1、Node.js 和 npm。工程已固定目标 `esp32s31`，包含 LVGL 8.4 和本地组件；首次构建需联网获取 FreeType 和 JPEG 组件。
 请确保解码库组件等也安装完成，附在文字末尾
 
-在已激活 ESP-IDF 的终端中从项目根目录运行：
+git clone https://github.com/emmmc1145/ZeroPlayer-for-FPN-Pro-.git
 
+在已激活 ESP-IDF 的终端中从项目根目录运行：
 ``
 idf.py build
 ```
