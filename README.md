@@ -45,16 +45,11 @@ fonts/
 使用 ESP-IDF 6.1.1、Node.js 和 npm。工程已固定目标 `esp32s31`，包含 LVGL 8.4 和本地组件；首次构建需联网获取 FreeType 和 JPEG 组件。
 请确保解码库组件等也安装完成，附在文字末尾
 
-仓库不分发系统字体。先准备一份有权使用、含中文字符的 TTF，替换下方字体路径，在已激活 ESP-IDF 的终端中从项目根目录运行：
+在已激活 ESP-IDF 的终端中从项目根目录运行：
 
-```sh
-npm install --no-save --package-lock=false lv_font_conv@1.5.3
-node gen_symbols.js
-node gen_font_menu.js "path/to/Chinese.ttf"
+``
 idf.py build
 ```
-
-生成的 `main/ui/font_menu_30.c` 用于部分菜单及缺少 SD 卡字体时的回退。更换内置字体后需重新生成并编译。SD 卡上的运行时字体可单独更换。
 
 **烧录前先备份并核对分区表。** 本工程的 [分区表](partitions.csv) 在 `0x10000` 处使用单个 8 MiB `factory` 应用分区，不支持双槽 OTA 回滚。旧版双 4 MiB 分区不能直接写入超过 4 MiB 的应用。仅在板卡、引导程序和分区表均匹配时使用 `idf.py -p PORT app-flash` 更新应用，`PORT` 替换为实际串口。
 
