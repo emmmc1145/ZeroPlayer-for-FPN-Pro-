@@ -1,0 +1,9 @@
+#pragma once
+#include <stdbool.h>
+#include "esp_err.h"
+void usb_disk_load(void);
+bool usb_disk_selected(void);
+esp_err_t usb_disk_start(void);
+void usb_disk_prepare_exit(void);
+bool usb_disk_ejected(void);
+unsigned usb_disk_take_bytes(void);

@@ -27,6 +27,7 @@ idf_component_register(
         "main.c"
         "core/hardware/display.c"
         "core/hardware/sd_card.c"
+        "core/hardware/usb_disk.c"
         "core/hardware/touch.c"
         "core/hardware/keys.c"
         "core/hardware/board_clock.c"
@@ -53,6 +54,7 @@ idf_component_register(
         "ui/volume_ui.c"
         "ui/lyrics_ui.c" "ui/lyrics_bg.c" "ui/list_ui.c"
         "ui/menu_ui.c"
+        "ui/reader_ui.c"
         "ui/menu_list_ui.c"
         "ui/settings_ui.c"
         "ui/clock_ui.c"
@@ -61,6 +63,10 @@ idf_component_register(
                 "ui/scan_ui.c"
         "ui/font_menu_30.c"
         "core/network/wifi_mgr.c"
+        "core/network/wireless_mode.c"
+        "core/network/bt_music.c"
+        "core/network/bt_encoder.c"
+        "ui/bt_ui.c"
         "core/network/online_api.c"
         "core/network/online_stream.c"
         "core/network/online_login.c"
@@ -90,6 +96,8 @@ idf_component_register(
         "esp_new_jpeg"
         "esp_driver_jpeg"
         "esp_wifi"
+        "bt"
+        "esp_audio_codec"
         "esp_netif"
         "esp_event"
         "esp_http_client"
@@ -103,3 +111,11 @@ idf_component_register(
 target_compile_options(${COMPONENT_LIB} PRIVATE
     "-include" "${CMAKE_CURRENT_LIST_DIR}/core/ui/lvgl_compat.h"
 )
+
+# Synchronous single-LUN access and host eject detection.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    idf_component_get_property(usb_lib espressif__esp_tinyusb COMPONENT_LIB)
+    foreach(cb read10 write10 start_stop test_unit_ready)
+        target_compile_definitions(${usb_lib} PRIVATE "tud_msc_${cb}_cb=default_msc_${cb}_cb")
+    endforeach()
+endif()

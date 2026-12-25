@@ -15,6 +15,7 @@
 #include "core/network/online_stream.h"
 #include "core/ui/lvgl_port.h"
 #include "core/music/local_eq.h"
+#include "core/network/bt_music.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -504,7 +505,10 @@ static void on_player_event(void *user, espaudiocore_event_t ev, const char *msg
             s_eos = true;
             break;
         }
-        ESP_LOGE(TAG, "解码错误：%s", msg ? msg : "(无描述)");
+        ESP_LOGE(TAG, "解码错误：%s ram=%u largest=%u stack=%u", msg ? msg : "(无描述)",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
         s_error = true;
         break;
     default:
@@ -1461,7 +1465,7 @@ esp_err_t music_player_play(int idx)
         .on_meta = on_meta, /* 统一元数据通道：封面（APIC）+ 内嵌歌词（USLT/SYLT/Lyrics） */
         .on_pcm = NULL,
         .user = NULL,
-        .process_pcm = local_eq_process,
+        .process_pcm = bt_music_local_pcm,
     };
 
     local_eq_reset_stream();
@@ -1549,9 +1553,11 @@ static esp_err_t play_external(const char *path, const char *title, const char *
         .on_meta = on_meta,
         .on_pcm = NULL,
         .user = NULL,
+        .process_pcm = bt_music_local_pcm,
     };
 
     int dec_err = 0;
+    local_eq_reset_stream();
     cfg.user = stream;
     cfg.stream_pending = stream ? online_stream_pending : NULL;
     esp_err_t err = stream ? espaudiocore_begin_stream(online_stream_buffer(stream), online_stream_format(path),

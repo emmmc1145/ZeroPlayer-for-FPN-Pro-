@@ -1,4 +1,5 @@
 #include "ui/quick_panel.h"
+#include "ui/bt_ui.h"
 
 #include <string.h>
 #include "core/hardware/board_clock.h"
@@ -12,6 +13,7 @@
 #include "ui/online_ui.h"
 #include "ui/player_ui.h"
 #include "ui/press_feedback.h"
+#include "ui/reader_ui.h"
 #include "ui/settings_ui.h"
 #include "ui/wifi_ui.h"
 
@@ -243,7 +245,7 @@ static void settings_clicked(lv_event_t *event)
 
 static void show(void)
 {
-    s_root = box(lv_layer_top(), 460, 460, 0, 0, 0, 0x090A0E);
+    s_root = box(lv_layer_top(), 460, 460, 0, 0, 0, 0x000000);
     s_time = label(s_root, "", &lv_font_montserrat_40, WHITE);
     lv_obj_set_pos(s_time, 25, 15);
     s_date = label(s_root, "", font_ttf_get(), WHITE);
@@ -279,7 +281,7 @@ bool quick_panel_swipe(lv_dir_t direction)
         return true;
     }
     if (direction != LV_DIR_BOTTOM || menu_ui_is_visible() || list_ui_is_visible() ||
-        online_ui_list_visible() || wifi_ui_list_visible()) {
+        online_ui_list_visible() || wifi_ui_list_visible() || reader_ui_blocks_panel() || bt_ui_visible()) {
         return false;
     }
     show();

@@ -14,6 +14,8 @@ extern "C" {
 
 /** 打开主菜单（调用方需已持 LVGL 锁） */
 void menu_ui_show(void);
+void menu_ui_usb_screen(void);
+void menu_ui_usb_error(void);
 void menu_ui_open_startup_page(void);
 
 /** 关闭主菜单并回到播放页（调用方需已持 LVGL 锁） */

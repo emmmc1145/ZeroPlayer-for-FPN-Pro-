@@ -1,7 +1,7 @@
-# ESP32-S31 + LVGL 8.4 音乐播放器
+# ESP32-S31 + LVGL 9.6.0 基础显示示例
 #
 # 组件目录：components/（IDF 会自动扫描）
-#   - components/lvgl                  LVGL 8.4 本体（走 Kconfig 配置，不放 lv_conf.h）
+#   - components/lvgl                  LVGL 9.6.0 本体（走 Kconfig 配置，不放 lv_conf.h）
 #   - components/esp_lcd_qspi_amoled   CO5300 4 线 QSPI AMOLED 面板驱动（本地组件）
 cmake_minimum_required(VERSION 3.22)
 

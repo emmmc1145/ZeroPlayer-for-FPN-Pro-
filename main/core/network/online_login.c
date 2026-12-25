@@ -6,12 +6,52 @@
 #include <stdio.h>
 #include <time.h>
 
-/* 登录态只在本次开机期间保留。锁内仅复制数据，不执行网络操作。 */
+#include <errno.h>
+#include <stdatomic.h>
+#include "core/hardware/sd_card.h"
+
+#define COOKIE_FILE SD_CARD_MOUNT_POINT "/netease.cookie"
+#define COOKIE_TMP COOKIE_FILE ".tmp"
+static atomic_bool saved;
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static unsigned generation;
 static int status;
 static char qr[192], session[3072];
 static bool running;
+
+static bool valid_cookie(const char *s)
+{
+    if (!strstr(s,"MUSIC_U=")) return false;
+    for (; *s; ++s) if ((unsigned char)*s < 32 || *s == 127) return false;
+    return true;
+}
+
+bool online_login_saved(void) { return atomic_load(&saved); }
+
+/* Called once after mount, before starting the UI. */
+void online_login_restore(void)
+{
+    remove(COOKIE_TMP);
+    FILE *f = fopen(COOKIE_FILE, "rb");
+    if (!f) return;
+    size_t n = fread(session, 1, sizeof(session), f);
+    bool ok = !ferror(f) && n && n < sizeof(session) && !memchr(session, 0, n);
+    fclose(f);
+    if (ok && valid_cookie(session)) atomic_store(&saved, true);
+    else memset(session, 0, sizeof(session));
+}
+
+static bool save_cookie(const char *s)
+{
+    FILE *f = fopen(COOKIE_TMP, "wb");
+    if (!f) return false;
+    size_t n = strlen(s);
+    bool ok = fwrite(s, 1, n, f) == n;
+    if (fclose(f) == 0 && ok && (remove(COOKIE_FILE) == 0 || errno == ENOENT)
+        && rename(COOKIE_TMP, COOKIE_FILE) == 0) return true;
+    remove(COOKIE_TMP);
+    return false;
+}
 
 bool online_login_is_logged_in(void)
 {
@@ -28,12 +68,15 @@ void online_login_cancel(void)
     status = 0;
     portEXIT_CRITICAL(&lock);
 }
-void online_login_logout(void)
+bool online_login_logout(void)
 {
+    if (atomic_load(&saved) && remove(COOKIE_FILE) != 0 && errno != ENOENT) return false;
+    atomic_store(&saved, false);
     online_login_cancel();
     portENTER_CRITICAL(&lock);
     memset(session, 0, sizeof(session));
     portEXIT_CRITICAL(&lock);
+    return true;
 }
 esp_err_t online_login_attach(esp_http_client_handle_t client)
 {
@@ -89,9 +132,17 @@ static void login_worker(void *arg)
         if (code != 801 && code != 802) break;
     }
     if (code == 801 || code == 802) code = 800;
-    if (code == 803 && (!strstr(result,"MUSIC_U=") || strpbrk(result,"\r\n"))) code = -1;
+    if (code == 803 && !valid_cookie(result)) code = -1;
 finish:
-    publish(gen,code,NULL,code == 803 ? result : NULL);
+    // Complete disk I/O before exposing the logout button. Discard canceled logins.
+    if (code == 803 && publish(gen, 802, NULL, NULL)) {
+        bool stored = save_cookie(result);
+        atomic_store(&saved, stored);
+        if (!publish(gen, code, NULL, result) && stored) {
+            remove(COOKIE_FILE);
+            atomic_store(&saved, false);
+        }
+    } else if (code != 803) publish(gen, code, NULL, NULL);
     free(result);
     portENTER_CRITICAL(&lock);
     running = false;

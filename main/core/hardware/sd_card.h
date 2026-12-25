@@ -44,6 +44,7 @@ extern "C" {
  * @note 失败不是致命错误：调用方应继续启动，界面显示"无 SD 卡"即可。
  */
 esp_err_t sd_card_init(void);
+esp_err_t sd_card_raw_init(sdmmc_card_t *card);
 
 /** @brief 是否已挂载 FATFS */
 bool sd_card_is_mounted(void);

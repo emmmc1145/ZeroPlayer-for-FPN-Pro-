@@ -9,7 +9,7 @@
  * 适配器职责：
  *   - lv_init()、tick（esp_timer 周期调 lv_tick_inc，所以 sdkconfig 不能再开 LV_TICK_CUSTOM）
  *   - LVGL 任务（名字 "lvgl"，栈/优先级/核数由 adapter cfg 指定）
- *   - 显示注册、绘制缓冲分配（PSRAM 双缓冲）
+ *   - 显示注册、绘制缓冲分配
  *   - 递归互斥锁（esp_lv_adapter_lock/unlock）
  *
  * 本文件职责：
@@ -20,6 +20,7 @@
 #include "core/ui/lvgl_port.h"
 
 #include "ui/quick_panel.h"
+#include "core/hardware/usb_disk.h"
 #include <string.h>
 
 #include "core/hardware/display.h"
@@ -112,7 +113,7 @@ static void lvgl_port_dispatch_swipe(void)
     ESP_LOGI(TAG, "手势：%s", (dir == LV_DIR_LEFT) ? "左滑" :
                               (dir == LV_DIR_RIGHT) ? "右滑" :
                               (dir == LV_DIR_TOP) ? "上滑" : "下滑");
-    if (!quick_panel_swipe(dir) && s_swipe_cb != NULL) {
+    if ((usb_disk_selected() || !quick_panel_swipe(dir)) && s_swipe_cb != NULL) {
         s_swipe_cb(dir);
     }
 }
@@ -320,10 +321,12 @@ esp_err_t lvgl_port_init(esp_lcd_panel_handle_t panel_handle)
     adapter_cfg.task_max_delay_ms = 20;
     ESP_RETURN_ON_ERROR(esp_lv_adapter_init(&adapter_cfg), TAG, "初始化 esp_lvgl_adapter 失败");
 
-    /* 显示配置：QSPI（OTHER 接口）、无撕裂保护和 TE、PSRAM 双缓冲、整屏高度 */
     esp_lv_adapter_display_config_t disp_cfg = ESP_LV_ADAPTER_DISPLAY_SPI_WITH_PSRAM_DEFAULT_CONFIG(
         panel_handle, display_get_panel_io_handle(), DISPLAY_H_RES, DISPLAY_V_RES,
         ESP_LV_ADAPTER_ROTATE_0);
+    disp_cfg.profile.use_psram = true;
+    disp_cfg.profile.buffer_height = DISPLAY_V_RES;
+    disp_cfg.profile.require_double_buffer = true;
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
     ESP_RETURN_ON_FALSE(disp != NULL, ESP_ERR_NO_MEM, TAG, "注册 LVGL 显示失败");
     s_disp = disp;
@@ -334,6 +337,7 @@ esp_err_t lvgl_port_init(esp_lcd_panel_handle_t panel_handle)
     /* 触摸输入设备：句柄可以先空着，触摸初始化完成后 lvgl_port_set_touch_handle() 填 */
     lv_indev_drv_init(&s_indev_drv);
     s_indev_drv.type = LV_INDEV_TYPE_POINTER;
+    s_indev_drv.scroll_throw = 8;
     s_indev_drv.read_cb = touch_read_cb;
     s_indev = lv_indev_drv_register(&s_indev_drv);
     ESP_RETURN_ON_FALSE(s_indev != NULL, ESP_ERR_NO_MEM, TAG, "注册 LVGL 输入设备失败");
@@ -348,8 +352,9 @@ esp_err_t lvgl_port_init(esp_lcd_panel_handle_t panel_handle)
 
     ESP_RETURN_ON_ERROR(esp_lv_adapter_start(), TAG, "启动 LVGL 任务失败");
 
-    ESP_LOGI(TAG, "LVGL 8.4 移植层就绪（esp_lvgl_adapter，%dx%d，RGB565，PSRAM 双缓冲）",
-             DISPLAY_H_RES, DISPLAY_V_RES);
+    ESP_LOGI(TAG, "LVGL RGB565 %dx%d, %s, rows=%u, buffers=%d",
+             DISPLAY_H_RES, DISPLAY_V_RES, disp_cfg.profile.use_psram ? "PSRAM" : "internal",
+             (unsigned)disp_cfg.profile.buffer_height, disp_cfg.profile.require_double_buffer ? 2 : 1);
     return ESP_OK;
 }
 

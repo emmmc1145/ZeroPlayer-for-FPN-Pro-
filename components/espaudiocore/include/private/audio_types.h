@@ -150,6 +150,8 @@ public:
     virtual int set_rate(uint32_t hz) = 0;
     virtual int set_format(uint8_t bits, uint8_t channels) = 0;
     virtual int flush() = 0;
+    virtual void pause_feeder(bool paused) { (void)paused; }
+    virtual bool has_pending_pcm() const { return false; }
 
     /** 当前配置是否与目标格式不一致 */
     bool format_changed(const audio_format_t &fmt) const

@@ -35,6 +35,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -146,7 +147,7 @@ typedef struct {
  *       时提供；ringbuf 输出模式下应用本身已经拿到 PCM，无需旁路。
  *       未设置时不产生任何额外开销。
  */
-typedef void (*espaudiocore_process_pcm_t)(int32_t *samples, size_t frames, uint32_t rate, uint8_t channels);
+typedef bool (*espaudiocore_process_pcm_t)(int32_t *samples, size_t frames, uint32_t rate, uint8_t channels);
 
 typedef void (*espaudiocore_pcm_cb_t)(void *user, const espaudiocore_pcm_t *pcm);
 
@@ -223,6 +224,17 @@ typedef struct {
  */
 esp_err_t espaudiocore_begin(const char *path, i2s_chan_handle_t tx, const espaudiocore_cfg_t *cfg,
                              int *dec_err);
+
+/**
+ * @brief Parse a local file's container/metadata without starting playback.
+ *
+ * Metadata is reported synchronously through cfg->on_meta (same callback and
+ * lifetime rules as begin()). Useful for reading Title/Artist/Album/APIC
+ * before committing to playback. I2S is not started; tx is only used to
+ * construct the decoder sink and can be the normal playback handle.
+ */
+esp_err_t espaudiocore_probe(const char *path, i2s_chan_handle_t tx,
+                             const espaudiocore_cfg_t *cfg, int *dec_err);
 
 /**
  * @brief 打开本地文件，把**解码后的 PCM 写进 ringbuf**（不碰任何硬件）。
@@ -339,6 +351,13 @@ esp_err_t espaudiocore_get_format(uint32_t *rate, uint8_t *channels, uint8_t *bi
 
 /** @brief 是否正在播放（含暂停态）。 */
 bool espaudiocore_is_running(void);
+
+/** @brief Reset/inspect the POSIX file-read timing counters (diagnostics). */
+#if defined(CONFIG_ESPAUDIOCORE_DEBUG_DIAGNOSTICS)
+void espaudiocore_reset_io_stats(void);
+void espaudiocore_get_io_stats(uint64_t *us, uint32_t *calls,
+                               uint32_t *max_us);
+#endif
 
 #ifdef __cplusplus
 }

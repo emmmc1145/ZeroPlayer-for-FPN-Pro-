@@ -8,7 +8,6 @@
  */
 #include "core/hardware/keys.h"
 
-#include <stdatomic.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -40,20 +39,6 @@ static const char *TAG = "keys";
 static i2c_master_dev_handle_t s_pmu = NULL;
 static key_event_cb_t s_cb = NULL;
 static TaskHandle_t s_task = NULL;
-static atomic_bool s_watch;
-static atomic_bool s_save_pending;
-
-void keys_watch_upper_hold(bool watch)
-{
-    atomic_store(&s_save_pending, false);
-    atomic_store(&s_watch, watch);
-}
-
-bool keys_take_upper_hold(void)
-{
-    return atomic_exchange(&s_save_pending, false);
-}
-
 /* ------------------------------------------------------------------ */
 /* PMU（AXP2101）寄存器读写                                            */
 /* ------------------------------------------------------------------ */
@@ -145,45 +130,26 @@ static esp_err_t pmu_key_setup(i2c_master_bus_handle_t bus)
 static void track_upper_hold(uint8_t status, int64_t now)
 {
     static bool ready;
-    static bool restore;
-    static uint8_t previous;
     static int64_t start;
-    static bool fired;
-    bool watching = atomic_load(&s_watch);
-    if (watching && ready && start && !fired && now - start >= KEY_UP_SAVE_MS * 1000LL) {
-        fired = true;
-        atomic_store(&s_save_pending, true);
+    if (!ready) {
+        uint8_t timing;
+        if (axp_read_regs(AXP_REG_POWER_TIMING, &timing, 1) != ESP_OK) return;
+        if ((timing & AXP_OFF_MASK) < AXP_OFF_8S) {
+            timing = (timing & ~AXP_OFF_MASK) | AXP_OFF_8S;
+            if (axp_write_reg(AXP_REG_POWER_TIMING, timing) != ESP_OK) return;
+            if (axp_read_regs(AXP_REG_POWER_TIMING, &timing, 1) != ESP_OK ||
+                (timing & AXP_OFF_MASK) < AXP_OFF_8S) return;
+        }
+        ready = true;
     }
     if (status & (AXP_IRQ_KEY_UP | AXP_IRQ_KEY_SHORT)) {
         start = 0;
-        fired = false;
-    }
-    if (!watching) {
-        ready = false;
-        if (restore && !start && axp_write_reg(AXP_REG_POWER_TIMING, previous) == ESP_OK) {
-            restore = false;
-        }
         return;
     }
-    if (!ready) {
-        if (!restore) {
-            if (axp_read_regs(AXP_REG_POWER_TIMING, &previous, 1) != ESP_OK) return;
-            if ((previous & AXP_OFF_MASK) < AXP_OFF_8S) {
-                uint8_t timing = (previous & ~AXP_OFF_MASK) | AXP_OFF_8S;
-                if (axp_write_reg(AXP_REG_POWER_TIMING, timing) != ESP_OK) return;
-                restore = true;
-            }
-        }
-        uint8_t timing;
-        if (axp_read_regs(AXP_REG_POWER_TIMING, &timing, 1) != ESP_OK ||
-            (timing & AXP_OFF_MASK) < AXP_OFF_8S) return;
-        ESP_LOGI(TAG, "上键保存已就绪，电源键时序 0x%02x", timing);
-        ready = true;
-        fired = start != 0;
-    }
-    if ((status & AXP_IRQ_KEY_DOWN) && !(status & (AXP_IRQ_KEY_UP | AXP_IRQ_KEY_SHORT))) {
-        start = now;
-        fired = false;
+    if (status & AXP_IRQ_KEY_DOWN) start = now;
+    if (start && now - start >= KEY_UP_SAVE_MS * 1000LL) {
+        start = 0;
+        if (s_cb) s_cb(KEY_EVENT_SAVE_SETTINGS);
     }
 }
 
@@ -262,7 +228,7 @@ esp_err_t keys_init(i2c_master_bus_handle_t i2c_bus, key_event_cb_t cb)
     (void)pmu_key_setup(i2c_bus);   /* 失败不致命：下键仍然可用 */
 
     /* 按键回调会去动 LVGL（音量条），跟 UI 同绑 CPU0，省一次跨核唤醒 */
-    if (xTaskCreatePinnedToCore(keys_task, "keys", 3072, NULL, 4, &s_task, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(keys_task, "keys", 6144, NULL, 4, &s_task, 0) != pdPASS) {
         ESP_LOGE(TAG, "创建按键任务失败");
         return ESP_ERR_NO_MEM;
     }

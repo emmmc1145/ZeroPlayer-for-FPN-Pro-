@@ -1,4 +1,5 @@
 #include "core/hardware/audio/audio_out.h"
+#include "core/network/wireless_mode.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -18,10 +19,7 @@ static const char *TAG = "audio_out";
 
 /* DMA 链参数：每帧 = 左右各 1 个 32bit slot = 8 字节。
    511 而不是 512：单个 DMA 描述符缓冲上限 4092 字节（512x8=4096 会被驱动截断告警），
-   511x8=4088 是安全上限。
- * 8x511：双声道占 32704 字节，44.1kHz 约 93ms。WiFi 工作时从单声道切回双声道
- * 需要重新分配整条 DMA 链，给网络任务和 SD 卡留出内部 RAM。 */
-#define AUDIO_DMA_DESC_NUM 8
+   511x8=4088 是安全上限。 */
 #define AUDIO_DMA_FRAME_NUM 511
 
 #define AUDIO_DEFAULT_RATE 48000
@@ -43,7 +41,7 @@ esp_err_t audio_out_init(i2s_chan_handle_t *tx_out)
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(AUDIO_I2S_PORT, I2S_ROLE_MASTER);
     /* 必须在 i2s_new_channel 之前覆盖默认的 6x240，否则改了也不生效 */
-    chan_cfg.dma_desc_num = AUDIO_DMA_DESC_NUM;
+    chan_cfg.dma_desc_num = wireless_enabled() ? 6 : 9;
     chan_cfg.dma_frame_num = AUDIO_DMA_FRAME_NUM;
     chan_cfg.auto_clear = true; /* 下溢时自动补 0，避免重复播放最后一段旧数据 */
 
@@ -89,7 +87,7 @@ esp_err_t audio_out_init(i2s_chan_handle_t *tx_out)
     i2s_chan_info_t info = {0};
     if (i2s_channel_get_info(s_tx, &info) == ESP_OK) {
         ESP_LOGI(TAG, "I2S1 就绪：BCK=52 WS=51 DOUT=50，DMA %dx%d 帧（%u 字节）",
-                 AUDIO_DMA_DESC_NUM, AUDIO_DMA_FRAME_NUM, (unsigned)info.total_dma_buf_size);
+                 (int)chan_cfg.dma_desc_num, AUDIO_DMA_FRAME_NUM, (unsigned)info.total_dma_buf_size);
     }
 
     /* 这里必须自己 enable：

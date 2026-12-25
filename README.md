@@ -61,6 +61,7 @@ idf.py build
 - [硬件](main/core/hardware)：显示、触控、按键、时钟、SD 卡和音频输出。
 - [界面](main/ui)：播放器、虚拟列表、快捷面板与设置。
 - [组件](components)：本地驱动、LVGL 和音频解码组件。第三方代码的许可说明见各组件目录及 [解码库许可清单](components/espaudiocore/THIRD_PARTY_LICENSES)。
+- [开发与移植笔记](DEVELOPMENT.md)：LVGL 8.4 降级、字体、调试记录与历史实现说明。
 
 ## 使用的部分第三方库
 https://github.com/kanfandelong/espaudiocore

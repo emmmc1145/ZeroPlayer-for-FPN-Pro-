@@ -166,7 +166,8 @@ public:
         if (!FLAC__stream_decoder_process_single(dec_))
         {
             st = FLAC__stream_decoder_get_state(dec_);
-            if (st == FLAC__STREAM_DECODER_END_OF_STREAM)
+            if (st == FLAC__STREAM_DECODER_END_OF_STREAM ||
+                (st == FLAC__STREAM_DECODER_ABORTED && aborted_))
             {
                 state_ = AUDIO_DEC_STATE_EOS;
                 return AUDIO_ERR_EOF;
@@ -205,8 +206,23 @@ public:
 
     audio_err_t seek_ms(int64_t ms) override
     {
+        if (!dec_ || !in_->can_seek()) return AUDIO_ERR_NOT_SUPPORTED;
         uint64_t sample = (uint64_t)ms * fmt_.rate / 1000ull;
-        return FLAC__stream_decoder_seek_absolute(dec_, sample) == true ? AUDIO_OK : AUDIO_FAIL;
+        const uint64_t total = FLAC__stream_decoder_get_total_samples(dec_);
+        if (total && sample >= total) sample = total - 1;
+        FLAC__uint64 resume = 0;
+        const bool can_resume = FLAC__stream_decoder_get_decode_position(dec_, &resume);
+        if (FLAC__stream_decoder_seek_absolute(dec_, sample)) return AUDIO_OK;
+        if (FLAC__stream_decoder_get_state(dec_) == FLAC__STREAM_DECODER_SEEK_ERROR &&
+            FLAC__stream_decoder_flush(dec_)) {
+            if (FLAC__stream_decoder_seek_absolute(dec_, sample)) return AUDIO_OK;
+            if (can_resume && in_->seek((int64_t)resume, SEEK_SET) == AUDIO_OK &&
+                FLAC__stream_decoder_flush(dec_)) {
+                reset();
+                AUDIO_LOGW("FLAC seek failed, resumed at previous frame boundary");
+            }
+        }
+        return AUDIO_FAIL;
     }
 
     void reset() override
@@ -510,7 +526,7 @@ private:
         }
         if (rc != AUDIO_OK)
         {
-            self->aborted_ = true;
+            self->aborted_ = rc == AUDIO_ERR_NOT_SUPPORTED;
             return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
         }
         return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;

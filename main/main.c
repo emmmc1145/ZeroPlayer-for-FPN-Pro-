@@ -21,11 +21,15 @@
 #include "core/hardware/keys.h"
 #include "core/hardware/board_clock.h"
 #include "core/hardware/sd_card.h"
+#include "core/hardware/usb_disk.h"
+#include "core/network/online_login.h"
 #include "core/hardware/touch.h"
 #include "core/music/cover_art.h"
 #include "core/ui/lyrics_style.h"
 #include "core/music/music_player.h"
 #include "core/music/volume_control.h"
+#include "core/music/local_eq.h"
+#include "nvs.h"
 #include "core/ui/font_ttf.h"
 #include "core/ui/lvgl_port.h"
 #include "esp_attr.h"
@@ -33,6 +37,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
+#include "core/network/bt_music.h"
+#include "core/network/wireless_mode.h"
+#include "core/network/wifi_mgr.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -47,6 +54,7 @@
 #include "ui/menu_ui.h"
 #include "ui/menu_list_ui.h"
 #include "ui/player_ui.h"
+#include "ui/reader_ui.h"
 #include "ui/settings_ui.h"
 
 static const char *TAG = "app";
@@ -71,7 +79,6 @@ static const char *TAG = "app";
 /* 临时自测：在线音乐页"开 → 搜 → 播 → 关 → 再开"，验证在线页崩溃是否还在 */
 #define ONLINE_SELFTEST 0
 #if ONLINE_SELFTEST
-#include "core/network/wifi_mgr.h"
 #endif
 
 /* 临时自测：核一遍新导航——网格→播放设置→回网格；左滑菜单→音乐扫描→回左滑菜单 */
@@ -463,9 +470,43 @@ static void app_ui_update_sd_info(uint32_t read_kb_s)
  * volume_control_step() 内部自己拿 LVGL 锁再改界面，所以这里不用加锁，
  * 但也**不能**在这里直接调用任何 LVGL API。
  */
+static uint8_t load_brightness(void)
+{
+    uint8_t value = DISPLAY_DEFAULT_BRIGHTNESS;
+    nvs_handle_t handle;
+    if (nvs_open("ui", NVS_READONLY, &handle) == ESP_OK) {
+        if (nvs_get_u8(handle, "brightness", &value) != ESP_OK || !value) {
+            value = DISPLAY_DEFAULT_BRIGHTNESS;
+        }
+        nvs_close(handle);
+    }
+    return value;
+}
+
+static void save_settings(void)
+{
+    if (!lvgl_port_lock(1000)) return;
+    esp_err_t volume = volume_control_save();
+    bool eq = local_eq_save();
+    bool reader = reader_ui_save_progress();
+    uint8_t brightness = display_get_brightness();
+    lvgl_port_unlock();
+    nvs_handle_t handle;
+    esp_err_t result = nvs_open("ui", NVS_READWRITE, &handle);
+    if (result == ESP_OK) {
+        result = nvs_set_u8(handle, "brightness", brightness);
+        if (result == ESP_OK) result = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (volume != ESP_OK || !eq || !reader || result != ESP_OK) ESP_LOGW(TAG, "部分设置保存失败");
+}
+
 static void on_key_event(key_event_t ev)
 {
     switch (ev) {
+    case KEY_EVENT_SAVE_SETTINGS:
+        save_settings();
+        break;
     case KEY_EVENT_VOL_UP:
         /* 音量设置页在前台时按键归它（调选中的那一行），否则才是全局音量 */
         if (settings_volume_ui_handle_key(+VOLUME_STEP_SHORT)) {
@@ -536,6 +577,9 @@ void app_main(void)
 
     /* 1. 屏：初始化完成后背光亮度是 0（初始化命令表里 0x51=0），先别亮 */
     /* 传输完成回调由 esp_lvgl_adapter 注册到 panel_io，display 层不再挂 flush 回调 */
+    usb_disk_load();
+    ESP_LOGI(TAG, "boot mode: %s", usb_disk_selected() ? "USB" : "player");
+    if (!usb_disk_selected()) wireless_mode_load();
     ESP_ERROR_CHECK(display_init(NULL, NULL));
     boot_stage_mark(BOOT_STAGE_DISPLAY);
 
@@ -545,12 +589,13 @@ void app_main(void)
 
     /* 3. 画首帧 → 同步刷满整屏 → 再点亮 */
     if (lvgl_port_lock(1000)) {
-        app_ui_create();
+        if (usb_disk_selected()) menu_ui_usb_screen();
+        else app_ui_create();
         lv_refr_now(NULL); /* 强制立刻刷新一次，确保点亮前整屏已经有内容 */
-        ESP_ERROR_CHECK(display_set_brightness(DISPLAY_DEFAULT_BRIGHTNESS));
+        ESP_ERROR_CHECK(display_set_brightness(load_brightness()));
         lvgl_port_unlock();
         boot_stage_mark(BOOT_STAGE_FIRST_FRAME);
-        ESP_LOGI(TAG, "首帧已点亮（亮度 %d）", DISPLAY_DEFAULT_BRIGHTNESS);
+        ESP_LOGI(TAG, "首帧已点亮（亮度 %d）", display_get_brightness());
     } else {
         ESP_LOGE(TAG, "没拿到 LVGL 锁，首帧未绘制");
     }
@@ -565,12 +610,24 @@ void app_main(void)
         ESP_LOGW(TAG, "触摸初始化失败，界面只能看不能点");
     }
 
+    if (usb_disk_selected()) {
+        esp_err_t err = usb_disk_start();
+        ESP_LOGI(TAG, "USB MSC: %s", esp_err_to_name(err));
+        if (err != ESP_OK && lvgl_port_lock(0)) {
+            menu_ui_usb_error();
+            lvgl_port_unlock();
+        }
+        boot_stage_mark(BOOT_STAGE_DONE);
+        return;
+    }
+
     /* 5. SD 卡：挂载失败不影响开机，界面显示"未检测到"即可 */
     boot_stage_mark(BOOT_STAGE_SD_START);
     esp_err_t sd_ret = sd_card_init();
     uint32_t sd_read_kb_s = 0;
     if (sd_ret == ESP_OK) {
         boot_stage_mark(BOOT_STAGE_SD_DONE);
+        online_login_restore();
         uint64_t total = sd_card_get_total_bytes();
         uint64_t free_bytes = sd_card_get_free_bytes();
         ESP_LOGI(TAG, "SD 容量 %.1f GB，可用 %.1f GB，卡 ID %016llx",
@@ -635,7 +692,7 @@ void app_main(void)
     if (tx != NULL) {
         /* 封面画布要先于音乐模块就绪：起播时元数据回调会立刻把封面交过来 */
         cover_art_init();
-        lyrics_style_init(); /* 歌词背景样式（NVS 里的 ui/lbg），失败就用默认高斯模糊 */
+        lyrics_style_init(); /* 歌词背景样式（NVS 里的 ui/lbg_v2），默认纯黑 */
     }
     if (lvgl_port_lock(5000)) {
         player_ui_show();
@@ -660,6 +717,7 @@ void app_main(void)
     log_task_cores();
     ESP_LOGI(TAG, "初始化完成，界面已交给 LVGL 任务刷新");
     boot_stage_mark(BOOT_STAGE_DONE);
+    bt_music_restore();
 
 #if LYRICS_SELFTEST
     /* 临时的自测钩子：没有手指按屏幕时也能进歌词页，方便看日志/截图排问题。

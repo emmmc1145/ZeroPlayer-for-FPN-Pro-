@@ -1,7 +1,7 @@
 #pragma once
 
 /* AMOLED 音乐界面：薄荷色表示播放状态，蓝紫色区分导航入口。 */
-#define MUSIC_BG       0x070B10
+#define MUSIC_BG       0x000000
 #define MUSIC_SURFACE  0x151F29
 #define MUSIC_INACTIVE 0x10161D
 #define MUSIC_PRESSED  0x284055

@@ -23,6 +23,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 #include "core/music/cover_art.h"
 
@@ -275,8 +276,8 @@ static void ensure_task(void)
     if (s_task != NULL) {
         return;
     }
-    if (xTaskCreatePinnedToCore(bg_task, "lyrics_bg", BG_TASK_STACK, NULL, BG_TASK_PRIO,
-                                &s_task, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(bg_task, "lyrics_bg", BG_TASK_STACK, NULL, BG_TASK_PRIO,
+                                        &s_task, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGW(TAG, "背景任务创建失败");
         s_task = NULL;
     }

@@ -1,5 +1,6 @@
 #include "online_stream.h"
 #include "wifi_mgr.h"
+#include "wireless_mode.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,9 +12,10 @@
 #include "esp_log.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 #define STREAM_CAPACITY (512 * 1024)
-#define STREAM_PREFILL (96 * 1024)
+#define STREAM_PREFILL (160 * 1024)
 #define STREAM_CHUNK 8192
 
 static const char *TAG = "online_stream";
@@ -82,20 +84,27 @@ static bool receive_audio(online_stream_t *stream, esp_http_client_handle_t clie
         ESP_LOGW(TAG, "HTTP %d", status);
         return false;
     }
+    // Poll cancellation between reads while tolerating a 10 s network stall.
+    esp_http_client_set_timeout_ms(client, 250);
+    unsigned timeouts = 0;
     char temp[232];
     snprintf(temp, sizeof(temp), "%s.%p.part", stream->path, (void *)stream);
     FILE *cache = fopen(temp, "wb");
+    char *cache_buf = cache ? heap_caps_malloc(32768, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    if (cache_buf) setvbuf(cache, cache_buf, _IOFBF, 32768);
     size_t received = 0;
     bool complete = false;
-    while (!atomic_load(&stream->cancel)) {
+    while (wireless_radio_enabled(WIRELESS_WIFI) && !atomic_load(&stream->cancel)) {
         int count = esp_http_client_read(client, chunk, STREAM_CHUNK);
+        if (count == -ESP_ERR_HTTP_EAGAIN && ++timeouts < 40) continue;
+        timeouts = 0;
         if (count <= 0) {
             complete = count == 0 && received > 0 && esp_http_client_is_complete_data_received(client);
             break;
         }
-        while (!atomic_load(&stream->cancel) &&
+        while (wireless_radio_enabled(WIRELESS_WIFI) && !atomic_load(&stream->cancel) &&
                xRingbufferSend(stream->buffer, chunk, count, pdMS_TO_TICKS(50)) != pdTRUE) {}
-        if (atomic_load(&stream->cancel)) break;
+        if (!wireless_radio_enabled(WIRELESS_WIFI) || atomic_load(&stream->cancel)) break;
         received += count;
         if (received >= STREAM_PREFILL && received - count < STREAM_PREFILL) {
             ESP_LOGI(TAG, "预缓冲完成 %u / %lld B", (unsigned)received, (long long)length);
@@ -119,6 +128,7 @@ static bool receive_audio(online_stream_t *stream, esp_http_client_handle_t clie
             ESP_LOGI(TAG, "缓存完成 %u B", (unsigned)received);
         }
     }
+    free(cache_buf);
     return complete;
 }
 
@@ -146,11 +156,12 @@ static void stream_task(void *arg)
     free(chunk);
     release_stream(stream);
     wifi_mgr_release();
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 online_stream_t *online_stream_open(const char *url, const char *path)
 {
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) return NULL;
     online_stream_t *stream = heap_caps_calloc(1, sizeof(*stream), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!stream) return NULL;
     atomic_init(&stream->refs, 1);
@@ -168,7 +179,8 @@ online_stream_t *online_stream_open(const char *url, const char *path)
     }
     atomic_fetch_add(&stream->refs, 1);
     wifi_mgr_retain();
-    if (xTaskCreate(stream_task, "online_rx", 8192, stream, 4, NULL) != pdPASS) {
+    if (xTaskCreateWithCaps(stream_task, "online_rx", 8192, stream, 4, NULL,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         wifi_mgr_release();
         release_stream(stream);
         release_stream(stream);

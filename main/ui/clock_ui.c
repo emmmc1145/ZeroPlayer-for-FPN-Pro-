@@ -6,6 +6,7 @@
 #include "core/hardware/board_clock.h"
 #include "core/music/music_player.h"
 #include "core/network/wifi_mgr.h"
+#include "core/network/wireless_mode.h"
 #include "core/ui/font_ttf.h"
 #include "ui/music_palette.h"
 #include "esp_log.h"
@@ -181,6 +182,10 @@ static void sync_clicked(lv_event_t *event)
 {
     if ((event && lvgl_port_touch_moved()) || s_syncing) return;
     if (!s_timer) return;
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) {
+        message(tr("请在无线通信中开启 Wi-Fi", "Enable Wi-Fi in Wireless"), true);
+        return;
+    }
     s_generation = wifi_mgr_time_generation();
     esp_err_t err = wifi_mgr_request_time();
     if (err != ESP_OK) {

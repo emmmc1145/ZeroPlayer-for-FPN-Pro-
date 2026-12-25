@@ -1,7 +1,7 @@
 const fs = require("fs");
-const convert = require("lv_font_conv/lib/convert");
-const FONT = process.argv[2];
-if (!FONT) throw new Error("Usage: node gen_font_menu.js <font.ttf>");
+const MOD = "C:/Users/sunyu/AppData/Local/npm-cache/_npx/5e891675aaf2bdf7/node_modules/lv_font_conv";
+const convert = require(MOD + "/lib/convert");
+const FONT = "C:/Windows/Fonts/simhei.ttf";
 (async () => {
   const syms = fs.readFileSync("build_symbols.txt", "utf8");
   const files = await convert({

@@ -207,10 +207,13 @@ static void decode_task(void *arg)
         if (c->seek_req.load())
         {
             const int64_t target_ms = c->seek_target_ms;
+            if (c->i2s_output) c->sink->flush();
+            const uint64_t frame_base = c->sink->played_frames();
             const audio_err_t result = c->dec->seek_ms(target_ms);
             if (result == AUDIO_OK)
             {
-                c->seek_base_frames = c->sink->played_frames();
+                eos = false;
+                c->seek_base_frames = frame_base;
                 c->seek_base_ms = target_ms;
                 c->dec->reset();
                 if (c->cfg.on_event) c->cfg.on_event(c->cfg.user, ESPAUDIOCORE_EVT_SEEKED, "seeked");
@@ -225,7 +228,15 @@ static void decode_task(void *arg)
         }
         if (c->pause_req)
         {
-            vTaskDelay(pdMS_TO_TICKS(10));
+            c->sink->pause_feeder(true);
+            while (c->pause_req && !c->stop_req && !c->seek_req.load()) vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        c->sink->pause_feeder(false);
+
+        if (eos) {
+            if (!c->sink->has_pending_pcm()) break;
+            vTaskDelay(pdMS_TO_TICKS(2));
             continue;
         }
 
@@ -243,7 +254,7 @@ static void decode_task(void *arg)
         if (r == AUDIO_ERR_EOF)
         {
             eos = true;
-            break;
+            continue;
         }
         if (r != AUDIO_OK)
         {
@@ -479,6 +490,51 @@ esp_err_t audio_player_start_file(const char *path, i2s_chan_handle_t tx, void *
     return player_begin(in, entry, tx, out_rb, cfg, dec_err, i2s_output);
 }
 
+esp_err_t audio_player_probe_file(const char *path, i2s_chan_handle_t tx,
+                                  const espaudiocore_cfg_t *cfg, int *dec_err)
+{
+    if (dec_err) *dec_err = AUDIO_DEC_ERR_NONE;
+    if (!path || path[0] != '/') return ESP_ERR_INVALID_ARG;
+    if (s_ctx) return ESP_ERR_INVALID_STATE; /* stop playback first */
+
+    AudioInput *in = audio_source_fs_create(path);
+    if (!in) return ESP_ERR_NOT_FOUND;
+    const audio_decoder_entry_t *entry = audio_decoder_route(in, path);
+    if (!entry || !entry->create) {
+        delete in;
+        if (dec_err) *dec_err = AUDIO_DEC_ERR_OPEN;
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    PlayerCtx *c = new (std::nothrow) PlayerCtx();
+    if (!c) {
+        delete in;
+        return ESP_ERR_NO_MEM;
+    }
+    if (cfg) c->cfg = *cfg;
+    c->in = in;
+    c->duration_ms = -1;
+    c->dec = entry->create();
+    if (!c->dec) {
+        ctx_destroy(c);
+        if (dec_err) *dec_err = AUDIO_DEC_ERR_OPEN;
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    c->sink = audio_sink_i2s_create(tx, 0, c->cfg.output_bits);
+    if (!c->sink) {
+        ctx_destroy(c);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    audio_format_t fmt = {};
+    audio_err_t r = c->dec->open(c->in, c->sink, PlayerCtx::meta_trampoline,
+                                 c, &fmt, &c->duration_ms, &c->dec_err);
+    esp_err_t err = (r == AUDIO_OK) ? ESP_OK : audio_err_to_esp(r);
+    if (dec_err) *dec_err = c->dec_err;
+    ctx_destroy(c);
+    return err;
+}
+
 esp_err_t audio_player_start_stream(RingbufHandle_t in_rb, espaudiocore_format_t fmt, i2s_chan_handle_t tx,
                                     void *out_rb, const espaudiocore_cfg_t *cfg, int *dec_err,
                                     bool i2s_output)
@@ -604,10 +660,11 @@ int64_t audio_player_get_position_ms()
                           ? (total - s_ctx->seek_base_frames) : 0;
 
     /* 扣掉 DMA 里还没播出的（沿用 D-10 的算法） */
-    uint8_t bps = sink->cur_bits ? (sink->cur_bits / 8) : 2;
+    uint8_t bits = s_ctx->cfg.output_bits ? s_ctx->cfg.output_bits : sink->cur_bits;
+    uint8_t bps = bits ? bits / 8 : 2;
     uint8_t ch  = sink->cur_channels ? sink->cur_channels : 2;
     size_t frame_bytes = (size_t)bps * ch;
-    if (frame_bytes) {
+    if (s_ctx->i2s_output && frame_bytes) {
         size_t pending = audio_sink_pending_bytes(sink);
         uint64_t pending_frames = pending / frame_bytes;
         if (pending_frames < since_seek) {

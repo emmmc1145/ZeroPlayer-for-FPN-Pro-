@@ -2,7 +2,9 @@
 #include <stdbool.h>
 #include "esp_http_client.h"
 bool online_login_is_logged_in(void);
-void online_login_logout(void);
+void online_login_restore(void);
+bool online_login_saved(void);
+bool online_login_logout(void);
 void online_login_start(void);
 void online_login_cancel(void);
 int online_login_status(char *url, size_t len);

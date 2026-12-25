@@ -2,7 +2,7 @@
  * @file settings_display_ui.c
  * @brief 设置 → 界面：歌词页背景样式（选项卡切换）
  *
- * 三个选项做成一条分段选项卡（高斯模糊 / 黑色遮罩 / 无），点哪段选哪段，
+ * 三个选项做成一条分段选项卡（高斯模糊 / 黑色遮罩 / 纯黑），点哪段选哪段，
  * 选中段高亮并立刻写 NVS（`ui/lbg`）；歌词页在下一个 100ms tick 发现样式
  * 变了就换背景图。点返回/下滑/右滑退出，回上一级菜单。
  */
@@ -52,7 +52,7 @@ static lyrics_style_t seg_to_style(int index)
     case 1:
         return LYRICS_STYLE_SCRIM;
     case 2:
-        return LYRICS_STYLE_NONE;
+        return LYRICS_STYLE_BLACK;
     case 0:
     default:
         return LYRICS_STYLE_BLUR;
@@ -65,8 +65,8 @@ static const char *seg_to_desc(lyrics_style_t style)
     switch (style) {
     case LYRICS_STYLE_SCRIM:
         return "封面压暗一半，几乎零开销，字最清楚";
-    case LYRICS_STYLE_NONE:
-        return "直接用封面原图，浅色封面上白字会发糊";
+    case LYRICS_STYLE_BLACK:
+        return "纯黑背景，不显示封面";
     case LYRICS_STYLE_BLUR:
     default:
         return "换封面时在后台算一次（约 190ms），出图前先垫压暗封面";
@@ -200,7 +200,7 @@ void settings_display_ui_show(bool from_list)
 
     make_seg(0, "高斯模糊");
     make_seg(1, "黑色遮罩");
-    make_seg(2, "无");
+    make_seg(2, "纯黑");
 
     /* ---- 说明（随选择变）---- */
     s_hint = lv_label_create(s_scr);

@@ -7,6 +7,7 @@
  */
 
 #include "core/network/wifi_mgr.h"
+#include "core/network/wireless_mode.h"
 
 #include <string.h>
 #include <stdatomic.h>
@@ -135,8 +136,9 @@ static esp_err_t start_join(void)
     return err;
 }
 
-static void shutdown_wifi(void)
+static esp_err_t shutdown_wifi(void)
 {
+    esp_err_t err = ESP_OK;
     if (ip_handler) esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_handler);
     if (wifi_handler) esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_handler);
     ip_handler = wifi_handler = NULL;
@@ -150,7 +152,7 @@ static void shutdown_wifi(void)
     if (netif) esp_netif_destroy_default_wifi(netif);
     netif = NULL;
     if (initialized) {
-        esp_err_t err = esp_wifi_deinit();
+        err = esp_wifi_deinit();
         ESP_LOGI(TAG, "Wi-Fi 释放: %s, internal=%u", esp_err_to_name(err),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     }
@@ -161,6 +163,14 @@ static void shutdown_wifi(void)
     memset(&saved, 0, sizeof(saved));
     if (monitor) lv_timer_delete(monitor);
     monitor = NULL;
+    return err;
+}
+
+esp_err_t wifi_mgr_set_enabled(bool enabled)
+{
+    esp_err_t err = wireless_radio_set(WIRELESS_WIFI, enabled);
+    if (err != ESP_OK || enabled) return err;
+    return shutdown_wifi();
 }
 
 static void network_tick(lv_timer_t *timer)
@@ -201,6 +211,7 @@ static void network_tick(lv_timer_t *timer)
 
 static esp_err_t wifi_mgr_init(void)
 {
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) return ESP_ERR_INVALID_STATE;
     idle_since = lv_tick_get();
     if (initialized) return ESP_OK;
     esp_err_t err = esp_netif_init();
@@ -223,7 +234,15 @@ static esp_err_t wifi_mgr_init(void)
         return err;
     }
     wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
-    if (config.static_tx_buf_num > 8) config.static_tx_buf_num = 8;
+    bool high_capacity = !wireless_radio_enabled(WIRELESS_BT) &&
+                         heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= 80 * 1024;
+    int tx_limit = high_capacity ? 8 : 4;
+    if (config.static_tx_buf_num > tx_limit) config.static_tx_buf_num = tx_limit;
+    if (high_capacity) {
+        config.static_rx_buf_num = 6;
+        config.dynamic_rx_buf_num = 16;
+    }
+    if (config.mgmt_sbuf_num > 8) config.mgmt_sbuf_num = 8;
     if (config.cache_tx_buf_num > 16) config.cache_tx_buf_num = 16;
     config.nvs_enable = 0;
     err = esp_wifi_init(&config);
@@ -236,13 +255,14 @@ static esp_err_t wifi_mgr_init(void)
         shutdown_wifi();
         return err;
     }
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_wifi_set_ps(wireless_radio_enabled(WIRELESS_BT) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     ESP_LOGI(TAG, "Wi-Fi 就绪, internal=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ESP_OK;
 }
 
 esp_err_t wifi_mgr_join(const char *ssid, const char *password)
 {
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) return ESP_ERR_INVALID_STATE;
     if (!ssid || !*ssid || !password) return ESP_ERR_INVALID_ARG;
     if (strlen(ssid) >= sizeof(candidate.ssid) || strlen(password) >= sizeof(candidate.pass)) return ESP_ERR_INVALID_SIZE;
     if (!initialized || wifi_mgr_busy() || disconnected) return ESP_ERR_INVALID_STATE;
@@ -270,6 +290,7 @@ esp_err_t wifi_mgr_join(const char *ssid, const char *password)
 
 esp_err_t wifi_mgr_connect(void)
 {
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) return ESP_ERR_INVALID_STATE;
     if (!initialized) {
         load_saved();
         if (!wifi_mgr_has_credentials()) return ESP_ERR_INVALID_STATE;
@@ -288,6 +309,7 @@ esp_err_t wifi_mgr_request_time(void)
 
 esp_err_t wifi_mgr_scan(void)
 {
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) return ESP_ERR_INVALID_STATE;
     if (!initialized) load_saved();
     esp_err_t err = wifi_mgr_init();
     if (err != ESP_OK) return err;

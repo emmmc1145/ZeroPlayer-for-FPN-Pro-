@@ -75,10 +75,38 @@ static void sd_card_release_host(int slot)
  * esp_vfs_fat_sdmmc_mount 内部会完成 host.init → slot 配置 → 400kHz 识别卡
  * → 切到 max_freq_khz → 挂 FATFS，是全流程入口。
  */
+// Exclusive block access in USB mode. Never register a local filesystem.
+esp_err_t sd_card_raw_init(sdmmc_card_t *card)
+{
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz = CONFIG_SD_CARD_MAX_FREQ_KHZ;
+    host.flags |= SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF;
+    host.unaligned_multi_block_rw_max_chunk_size = 32;
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 4;
+    slot.clk = SD_MMC_CLK_PIN;
+    slot.cmd = SD_MMC_CMD_PIN;
+    slot.d0 = SD_MMC_D0_PIN;
+    slot.d1 = SD_MMC_D1_PIN;
+    slot.d2 = SD_MMC_D2_PIN;
+    slot.d3 = SD_MMC_D3_PIN;
+    esp_err_t err = host.init();
+    if (err == ESP_OK) err = sdmmc_host_init_slot(host.slot, &slot);
+    if (err == ESP_OK) err = sdmmc_card_init(&host, card);
+    return err;
+}
+
 static esp_err_t sd_card_try_mount(uint32_t freq_khz, sdmmc_card_t **out_card)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.max_freq_khz = freq_khz;
+    host.unaligned_multi_block_rw_max_chunk_size = 16;
+    size_t dma_bytes = host.unaligned_multi_block_rw_max_chunk_size * 512;
+    host.dma_aligned_buffer = heap_caps_aligned_alloc(64, dma_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    if (!host.dma_aligned_buffer) {
+        host.flags |= SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF;
+        host.unaligned_multi_block_rw_max_chunk_size = 1;
+    }
 
     /* 4-bit 引脚（DAT0-3/CMD 板上已有外部上拉，保持关掉内部弱上拉以匹配走线） */
     sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
@@ -100,9 +128,12 @@ static esp_err_t sd_card_try_mount(uint32_t freq_khz, sdmmc_card_t **out_card)
     esp_err_t ret = esp_vfs_fat_sdmmc_mount(SD_CARD_MOUNT_POINT, &host, &slot_config,
                                             &mount_config, &card);
     if (ret != ESP_OK) {
+        heap_caps_free(host.dma_aligned_buffer);
         sd_card_release_host(host.slot);
         return ret;
     }
+    ESP_LOGI(TAG, "SDMMC reserved DMA buffer: %u bytes",
+             (unsigned)heap_caps_get_allocated_size(card->host.dma_aligned_buffer));
 
     /* 记录驱动真正给出的时钟（分频取整后可能与请求值不同） */
     int real_khz = 0;
@@ -329,11 +360,13 @@ esp_err_t sd_card_deinit(void)
         ESP_LOGW(TAG, "CMD7 取消失败：%s", esp_err_to_name(ret));
     }
 
+    void *dma_buffer = (s_card->host.flags & SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF) ? NULL : s_card->host.dma_aligned_buffer;
     ret = esp_vfs_fat_sdcard_unmount(SD_CARD_MOUNT_POINT, s_card);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "卸载 FATFS 失败：%s", esp_err_to_name(ret));
         return ret;
     }
+    heap_caps_free(dma_buffer);
     sdmmc_host_deinit();
 
     s_mounted = false;

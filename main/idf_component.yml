@@ -1,4 +1,6 @@
 dependencies:
+  espressif/esp_tinyusb: "2.4.0"
+  espressif/esp_audio_codec: ^2.4.0
   # FreeType 2.15.0：LVGL 的 freetype 字体驱动（src/font/freetype）需要外部
   # FreeType 库提供 ft2build.h / libfreetype.a。由 components/lvgl 的
   # env_support/cmake/esp.cmake 在 CONFIG_LV_USE_FREETYPE=y 时链接进来。

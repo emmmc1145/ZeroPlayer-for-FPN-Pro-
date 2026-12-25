@@ -32,6 +32,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "lvgl.h"
 #include "ui/player_ui.h"
 
@@ -766,8 +767,8 @@ esp_err_t cover_art_init(void)
     if (s_wake == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreatePinnedToCore(cover_task, "cover", COVER_TASK_STACK, NULL, COVER_TASK_PRIO, &s_task,
-                                COVER_TASK_CORE) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(cover_task, "cover", COVER_TASK_STACK, NULL, COVER_TASK_PRIO,
+                                        &s_task, COVER_TASK_CORE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
 

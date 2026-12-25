@@ -5,12 +5,18 @@
  * 图标用 LVGL 内置符号字体（montserrat_32）。
  */
 #include "ui/menu_ui.h"
+#include "ui/bt_ui.h"
+#include "core/network/wireless_mode.h"
 
 #include <string.h>
 
 #include "core/ui/font_ttf.h"
 #include "core/ui/lvgl_port.h"
 #include "nvs.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "core/hardware/usb_disk.h"
 #include "esp_log.h"
 #include "lvgl.h"
 #include "ui/font_menu_30.h"
@@ -18,6 +24,7 @@
 #include "ui/lyrics_ui.h"
 #include "ui/online_ui.h"
 #include "ui/player_ui.h"
+#include "ui/reader_ui.h"
 #include "ui/settings_ui.h"
 
 static const char *TAG = "menu_ui";
@@ -149,42 +156,67 @@ static void close_modes(void)
     s_modes = NULL;
 }
 
-static void mode_clicked(lv_event_t *event)
+static lv_obj_t *mode_title;
+static bool restarting;
+
+static void restart_mode(void *arg)
 {
-    if (lvgl_port_touch_moved()) return;
-    uintptr_t choice = (uintptr_t)lv_event_get_user_data(event);
-    if (choice >= START_COUNT || choice == startup_page()) {
-        close_modes();
-        return;
-    }
+    // Run outside LVGL and the touch IRQ task, with an internal stack for NVS.
+    uint8_t choice = (uintptr_t)arg;
     nvs_handle_t handle;
     esp_err_t result = nvs_open("ui", NVS_READWRITE, &handle);
     if (result == ESP_OK) {
-        result = nvs_set_u8(handle, "start_page", (uint8_t)choice);
+        result = nvs_set_u8(handle, "boot_mode", (uint8_t)choice);
         if (result == ESP_OK) result = nvs_commit(handle);
         nvs_close(handle);
     }
     if (result != ESP_OK) {
-        show_tip("保存失败，请重试");
+        ESP_LOGE(TAG, "mode save failed: %s", esp_err_to_name(result));
+        if (lvgl_port_lock(0)) {
+            restarting = false;
+            if (s_modes) lv_label_set_text(mode_title, "保存失败");
+            lvgl_port_unlock();
+        }
+        vTaskDelete(NULL);
         return;
     }
-    close_modes();
-    show_tip("已保存，下次开机生效");
+    ESP_LOGI(TAG, "switch mode %u -> %u, restarting", usb_disk_selected(), choice);
+    if (usb_disk_selected()) usb_disk_prepare_exit();
+    vTaskDelay(pdMS_TO_TICKS(120));
+    esp_restart();
+}
+
+static void mode_clicked(lv_event_t *event)
+{
+    if (restarting || lvgl_port_touch_moved()) return;
+    uintptr_t choice = (uintptr_t)lv_event_get_user_data(event);
+    if (choice >= 2 || choice == usb_disk_selected()) {
+        close_modes();
+        return;
+    }
+    restarting = true;
+    lv_label_set_text(mode_title, "正在重启");
+    if (xTaskCreatePinnedToCore(restart_mode, "mode_restart", 6144, (void *)choice,
+                                6, NULL, 0) != pdPASS) {
+        restarting = false;
+        lv_label_set_text(mode_title, "内存不足，请重试");
+    }
 }
 
 static void modes_clicked(lv_event_t *event)
 {
-    if (lvgl_port_touch_moved() || s_modes) return;
-    startup_page_t selected = startup_page();
-    s_modes = lv_obj_create(s_scr);
+    if ((event && lvgl_port_touch_moved()) || s_modes) return;
+    unsigned selected = usb_disk_selected();
+    s_modes = lv_obj_create(lv_scr_act());
     lv_obj_remove_style_all(s_modes);
     lv_obj_set_size(s_modes, SCR_W, SCR_H);
     lv_obj_set_scrollable(s_modes, false);
     lv_obj_set_style_bg_color(s_modes, lv_color_hex(COLOR_BG), 0);
     lv_obj_set_style_bg_opa(s_modes, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_font(s_modes, menu_font(), 0);
+    lv_obj_set_style_text_font(s_modes, usb_disk_selected() ? &font_menu_30 : menu_font(), 0);
     lv_obj_set_style_text_color(s_modes, lv_color_hex(COLOR_TEXT), 0);
     lv_obj_t *title = lv_label_create(s_modes);
+    mode_title = title;
     lv_label_set_text(title, "启动模式");
     lv_obj_set_style_text_color(title, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 18);
@@ -195,28 +227,75 @@ static void modes_clicked(lv_event_t *event)
     lv_obj_set_ext_click_area(back, 18);
     lv_obj_align(back, LV_ALIGN_TOP_LEFT, 24, 22);
     lv_obj_add_event_cb(back, mode_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)START_COUNT);
-    for (uintptr_t index = 0; index < START_COUNT; ++index) {
-        lv_obj_t *row = lv_obj_create(s_modes);
-        lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, 412, 76);
-        lv_obj_set_pos(row, 24, 82 + index * 90);
-        lv_obj_set_scrollable(row, false);
-        lv_obj_set_style_radius(row, CELL_RADIUS, 0);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(row, lv_color_hex(index == selected ? MUSIC_SELECTED : COLOR_CELL_ON), 0);
-        lv_obj_set_style_bg_color(row, lv_color_hex(MUSIC_PRESSED), LV_STATE_PRESSED);
-        lv_obj_t *name = lv_label_create(row);
-        lv_label_set_text(name, s_page_names[index]);
-        lv_obj_align(name, LV_ALIGN_LEFT_MID, 24, 0);
-        if (index == selected) {
-            lv_obj_t *check = lv_label_create(row);
-            lv_obj_set_style_text_font(check, &lv_font_montserrat_24, 0);
-            lv_obj_set_style_text_color(check, lv_color_hex(COLOR_ACCENT), 0);
-            lv_label_set_text(check, LV_SYMBOL_OK);
-            lv_obj_align(check, LV_ALIGN_RIGHT_MID, -24, 0);
-        }
-        lv_obj_add_event_cb(row, mode_clicked, LV_EVENT_CLICKED, (void *)index);
+    const char *names[] = {"播放器", "USB 传输", "预留", "预留"};
+    for (uintptr_t i = 0; i < 4; ++i) {
+        lv_obj_t *cell = lv_obj_create(s_modes);
+        lv_obj_remove_style_all(cell);
+        lv_obj_set_size(cell, 202, 172);
+        lv_obj_set_pos(cell, 22 + (i % 2) * 214, 76 + (i / 2) * 184);
+        lv_obj_set_scrollable(cell, false);
+        lv_obj_set_style_radius(cell, CELL_RADIUS, 0);
+        lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(cell, lv_color_hex(i == selected ? MUSIC_SELECTED :
+                                  i < 2 ? COLOR_CELL_ON : COLOR_CELL_BG), 0);
+        lv_obj_set_clickable(cell, i < 2);
+        lv_obj_t *name = lv_label_create(cell);
+        lv_obj_set_clickable(name, false);
+        lv_label_set_text(name, names[i]);
+        lv_obj_set_style_text_color(name, lv_color_hex(i >= 2 ? COLOR_DIM :
+                                    i == selected ? COLOR_ACCENT : COLOR_TEXT), 0);
+        lv_obj_align(name, LV_ALIGN_CENTER, 0, i < 2 ? 32 : 0);
+        if (i >= 2) continue;
+        lv_obj_t *icon = lv_label_create(cell);
+        lv_obj_set_style_text_font(icon, &lv_font_montserrat_40, 0);
+        lv_obj_set_clickable(icon, false);
+        lv_label_set_text(icon, i ? LV_SYMBOL_USB : LV_SYMBOL_AUDIO);
+        lv_obj_align(icon, LV_ALIGN_CENTER, 0, -28);
+        lv_obj_set_style_bg_color(cell, lv_color_hex(MUSIC_PRESSED), LV_STATE_PRESSED);
+        lv_obj_add_event_cb(cell, mode_clicked, LV_EVENT_CLICKED, (void *)i);
     }
+}
+
+static lv_obj_t *speed;
+static uint32_t last_tick;
+static bool usb_error;
+
+static void usb_swipe(lv_dir_t dir)
+{
+    if (dir == LV_DIR_TOP && !s_modes) modes_clicked(NULL);
+    else if (s_modes && (dir == LV_DIR_BOTTOM || dir == LV_DIR_RIGHT)) close_modes();
+}
+
+static void update_rate(lv_timer_t *timer)
+{
+    if (usb_error) return;
+    uint32_t elapsed = lv_tick_elaps(last_tick);
+    if (!elapsed) return;
+    last_tick = lv_tick_get();
+    unsigned rate = (uint64_t)usb_disk_take_bytes() * 100 / elapsed / 1000;
+    if (usb_disk_ejected()) lv_label_set_text(speed, "Ejected");
+    else lv_label_set_text_fmt(speed, "%u.%02u MB/s", rate / 100, rate % 100);
+}
+
+void menu_ui_usb_screen(void)
+{
+    lv_obj_t *screen = lv_scr_act();
+    lv_obj_set_style_bg_color(screen, lv_color_hex(COLOR_BG), 0);
+    lv_obj_set_scrollable(screen, false);
+    speed = lv_label_create(screen);
+    lv_obj_set_style_text_font(speed, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_color(speed, lv_color_hex(COLOR_ACCENT), 0);
+    lv_label_set_text(speed, "0.00 MB/s");
+    lv_obj_center(speed);
+    last_tick = lv_tick_get();
+    lv_timer_create(update_rate, 500, NULL);
+    lvgl_port_set_swipe_cb(usb_swipe);
+}
+
+void menu_ui_usb_error(void)
+{
+    usb_error = true;
+    lv_label_set_text(speed, "USB / SD error");
 }
 
 static void local_music_cb(lv_event_t *e)
@@ -230,15 +309,39 @@ static void local_music_cb(lv_event_t *e)
     list_ui_show_from(NULL, LIST_ORIGIN_GRID_MENU);
 }
 
+static void bluetooth_cb(lv_event_t *event)
+{
+    if (lvgl_port_touch_moved()) return;
+    if (!wireless_enabled()) show_tip("请切换至射频模式");
+    else if (!wireless_radio_enabled(WIRELESS_BT)) show_tip("请在无线通信中开启蓝牙");
+    else bt_ui_open(event);
+}
+
 static void online_music_cb(lv_event_t *e)
 {
     (void)e;
     if (lvgl_port_touch_moved()) {
         return;
     }
+    if (!wireless_enabled()) {
+        show_tip("请切换至射频模式");
+        return;
+    }
+    if (!wireless_radio_enabled(WIRELESS_WIFI)) {
+        show_tip("请在无线通信中开启 Wi-Fi");
+        return;
+    }
     ESP_LOGI(TAG, "点击：在线音乐");
     leave_grid();
     online_ui_show();
+}
+
+static void reader_clicked(lv_event_t *event)
+{
+    (void)event;
+    if (lvgl_port_touch_moved()) return;
+    leave_grid();
+    reader_ui_show();
 }
 
 static void settings_cb(lv_event_t *e)
@@ -250,17 +353,6 @@ static void settings_cb(lv_event_t *e)
     ESP_LOGI(TAG, "点击：设置（播放设置）");
     leave_grid();
     settings_ui_show_from(false);
-}
-
-/** 文件传输：还没接 USB 存储，先就地回一句 */
-static void file_transfer_cb(lv_event_t *e)
-{
-    (void)e;
-    if (lvgl_port_touch_moved()) {
-        return;
-    }
-    ESP_LOGI(TAG, "点击：文件传输（占位）");
-    show_tip("文件传输（USB 存储）：待接入");
 }
 
 /** 主菜单的手势：下滑或右滑回播放页 */
@@ -350,8 +442,8 @@ void menu_ui_show(void)
     make_cell(2, 0, LV_SYMBOL_SETTINGS, "设置", true, settings_cb);
     make_cell(0, 1, LV_SYMBOL_IMAGE, "图片", false, NULL);
     make_cell(1, 1, LV_SYMBOL_VIDEO, "视频", false, NULL);
-    make_cell(2, 1, LV_SYMBOL_FILE, "文件传输", true, file_transfer_cb);
-    make_cell(0, 2, LV_SYMBOL_BLUETOOTH, "蓝牙", false, NULL);
+    make_cell(2, 1, LV_SYMBOL_FILE, "小说", true, reader_clicked);
+    make_cell(0, 2, LV_SYMBOL_BLUETOOTH, "蓝牙", true, bluetooth_cb);
     make_cell(1, 2, LV_SYMBOL_DRIVE, "存储", false, NULL);
     make_cell(2, 2, LV_SYMBOL_POWER, "启动模式", true, modes_clicked);
 

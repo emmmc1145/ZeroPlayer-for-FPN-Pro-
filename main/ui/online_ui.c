@@ -28,6 +28,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 #include "core/music/music_player.h"
 #include "core/music/lyrics.h"
@@ -401,7 +402,7 @@ static void online_task(void *arg)
             if (!uxQueueMessagesWaiting(s_req_q)) {
                 s_req_task = NULL;
                 lvgl_port_unlock();
-                vTaskDelete(NULL);
+                vTaskDeleteWithCaps(NULL);
                 return;
             }
             lvgl_port_unlock();
@@ -435,8 +436,8 @@ static void online_task(void *arg)
 static bool enqueue_request(const online_req_t *request)
 {
     if (!s_req_q || !s_done || !s_tick) return false;
-    if (!s_req_task && xTaskCreatePinnedToCore(online_task, "online", 10 * 1024, NULL, 4,
-                                             &s_req_task, 1) != pdPASS) {
+    if (!s_req_task && xTaskCreatePinnedToCoreWithCaps(online_task, "online", 10 * 1024, NULL, 4,
+                            &s_req_task, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_req_task = NULL;
         return false;
     }

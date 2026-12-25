@@ -23,6 +23,44 @@
 #include "audio_source.h"
 #include "sdkconfig.h"
 
+#if defined(CONFIG_ESPAUDIOCORE_DEBUG_DIAGNOSTICS)
+#include "esp_timer.h"
+
+static volatile uint64_t s_io_us;
+static volatile uint32_t s_io_calls;
+static volatile uint32_t s_io_max_us;
+
+extern "C" void espaudiocore_reset_io_stats(void)
+{
+    s_io_us = 0;
+    s_io_calls = 0;
+    s_io_max_us = 0;
+}
+
+extern "C" void espaudiocore_get_io_stats(uint64_t *us, uint32_t *calls,
+                                          uint32_t *max_us)
+{
+    if (us) *us = s_io_us;
+    if (calls) *calls = s_io_calls;
+    if (max_us) *max_us = s_io_max_us;
+}
+
+static ssize_t timed_read(int fd, void *buf, size_t n)
+{
+    uint64_t t0 = esp_timer_get_time();
+    ssize_t r = ::read(fd, buf, n);
+    uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
+    s_io_us += dt;
+    s_io_calls = s_io_calls + 1;
+    if (dt > s_io_max_us) s_io_max_us = dt;
+    return r;
+}
+
+#define AUDIO_FS_READ(fd, buf, n) timed_read(fd, buf, n)
+#else
+#define AUDIO_FS_READ(fd, buf, n) ::read(fd, buf, n)
+#endif
+
 /*
  * 三种文件源模式，互斥：
  *   FS_USE_C_FILE = 1  : stdio + setvbuf（PSRAM 优先）
@@ -107,7 +145,7 @@ public:
          * 结果是反过来吃掉 64KB 内部 RAM：带 WiFi 之后内部 RAM 本来就只剩 ~100KB，
          * TLS 握手时连 mbedtls 的 AES 上下文都申请不到（`esp-aes: Failed to allocate memory`）。
          * SDMMC 那次失败要的是它自己 512B 的临时缓冲，根治办法是给内部 RAM 留余量，不是抢这 64KB。 */
-        c_file_buf_ = (char *)audio_alloc_big(want, 0);
+        c_file_buf_ = (char *)audio_alloc_big(want, 64);
         if (c_file_buf_ == nullptr) {
             c_file_buf_ = (char *)heap_caps_aligned_alloc(64, want, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         }
@@ -199,7 +237,7 @@ public:
         }
         size_t total = 0;
         while (total < want) {
-            ssize_t n = ::read(fd_, (char *)dst + total, want - total);
+            ssize_t n = AUDIO_FS_READ(fd_, (char *)dst + total, want - total);
             if (n < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -222,6 +260,11 @@ public:
             return -1;
         }
         size_t got = fread(dst, 1, want, fp_);
+        if (ferror(fp_)) {
+            clearerr(fp_);
+            if (fseeko(fp_, (off_t)(consumed_ + got), SEEK_SET) != 0) return -1;
+            if (!got) return -1;
+        }
         consumed_ += got;
         return (int)got;
 #else
@@ -276,7 +319,7 @@ public:
         }
         size_t total = 0;
         while (total < want) {
-            ssize_t n = ::read(fd_, (char *)dst + total, want - total);
+            ssize_t n = AUDIO_FS_READ(fd_, (char *)dst + total, want - total);
             if (n < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -363,6 +406,7 @@ public:
         if (!fp_) {
             return AUDIO_ERR_IO;
         }
+        clearerr(fp_);
         if (fseeko(fp_, (off_t)pos, whence) != 0) {
             AUDIO_LOGE("fseeko failed (pos=%lld whence=%d)", (long long)pos, whence);
             return AUDIO_ERR_IO;

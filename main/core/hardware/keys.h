@@ -22,13 +22,13 @@ typedef enum {
     KEY_EVENT_VOL_UP = 0,   /* 上键（电源键）短按 */
     KEY_EVENT_VOL_DOWN,     /* 下键（GPIO61）短按 */
     KEY_EVENT_VOL_DOWN_FAST,/* 下键长按连发 */
+    KEY_EVENT_SAVE_SETTINGS,
 } key_event_t;
 
 typedef void (*key_event_cb_t)(key_event_t ev);
 
-#define KEY_UP_SAVE_MS 5000
-void keys_watch_upper_hold(bool watch);
-bool keys_take_upper_hold(void);
+#define KEY_UP_SAVE_MS 5500
+
 
 /**
  * @brief 初始化按键（需要已建好的 I²C0 总线句柄，PMU 挂在这条总线上）。

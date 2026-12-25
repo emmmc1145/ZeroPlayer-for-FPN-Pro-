@@ -13,7 +13,7 @@
 #include "lvgl.h"
 
 /* 配色（深色底，避免 AMOLED 大面积高亮，也便于看边缘是否漏像素） */
-#define COLOR_BG       0x0B0E14
+#define COLOR_BG       0x000000
 #define COLOR_TEXT_DIM 0x8A93A6
 #define COLOR_TEXT     0xE6EAF2
 #define COLOR_ACCENT   0x4CC2FF

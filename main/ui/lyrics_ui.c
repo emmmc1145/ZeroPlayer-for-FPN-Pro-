@@ -54,7 +54,7 @@ static const char *TAG = "lyrics_ui";
 #define LYRICS_UI_WINDOW 11
 #define LYRICS_UI_HALF   3  /* 窗口从当前行往上留几行（其余都留在下面） */
 
-#define COLOR_PAGE_BG    0x0A0D12
+#define COLOR_PAGE_BG    MUSIC_BG
 #define COLOR_SCRIM      0x000000 /* 浅黑遮罩：只压一点亮度，封面还看得见 */
 #define COLOR_TITLE      0xDCE6F2
 #define COLOR_LYRIC_DIM  0x6C7686 /* 其它行：暗一档的实色，代替原来的 60% 透明 */
@@ -463,7 +463,7 @@ static void page_clicked_cb(lv_event_t *e)
  *
  *   BLUR  ：CPU1 上跑的盒式模糊；还没算好就先显示原封面，算好后 tick 会换过去
  *   SCRIM ：封面压暗 50% 烘焙成位图（`build_bg_bitmap()`）
- *   NONE  ：封面原图，不做任何处理
+ *   BLACK ：不绘制封面
  *
  * 封面 460x460、对象也是 460x460，1:1 直贴，既快也没有缩放路径的色彩问题。
  */
@@ -476,9 +476,9 @@ static const lv_image_dsc_t *current_bg_src(void)
     }
     case LYRICS_STYLE_SCRIM:
         return build_bg_bitmap();
-    case LYRICS_STYLE_NONE:
+    case LYRICS_STYLE_BLACK:
     default:
-        return cover_art_get_cover_dsc();
+        return NULL;
     }
 }
 
@@ -634,11 +634,11 @@ void lyrics_ui_show(const void *cover_src)
     lv_obj_add_event_cb(s_page, page_clicked_cb, LV_EVENT_CLICKED, NULL);
 
     const lv_image_dsc_t *bg = current_bg_src();
-    if (bg == NULL && cover_src != NULL) {
+    if (lyrics_style_get() != LYRICS_STYLE_BLACK && bg == NULL && cover_src != NULL) {
         bg = (const lv_image_dsc_t *)cover_src;
     }
     update_highlight(bg);
-    {
+    if (lyrics_style_get() != LYRICS_STYLE_BLACK) {
         s_bg_img = lv_image_create(s_page);
         lv_obj_remove_style_all(s_bg_img);
         if (bg) lv_image_set_src(s_bg_img, bg);

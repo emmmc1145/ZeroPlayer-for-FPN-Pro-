@@ -14,6 +14,15 @@
  */
 
 #include "core/network/online_api.h"
+#include "core/network/wifi_mgr.h"
+#include "lwip/netdb.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdatomic.h>
+#include "esp_timer.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -47,7 +56,7 @@ static const char *TAG = "online";
 /** 单次下载超时（一首 320k 的歌约 8MB，慢的时候要几十秒） */
 #define ONLINE_DL_TIMEOUT_MS 10000L
 /** 普通接口超时 */
-#define ONLINE_REQ_TIMEOUT_MS 9000
+#define ONLINE_REQ_TIMEOUT_MS 20000
 
 /* ================================================================ 工具 */
 
@@ -88,6 +97,7 @@ typedef struct {
 static esp_err_t http_event_cb(esp_http_client_event_t *evt)
 {
     if (evt->event_id == HTTP_EVENT_ON_CONNECTED) {
+        ESP_LOGI(TAG, "HTTPS connected");
         esp_http_client_set_timeout_ms(evt->client, 15000);
         return ESP_OK;
     }
@@ -115,11 +125,8 @@ static esp_err_t http_event_cb(esp_http_client_event_t *evt)
  * （一次握手 ≈ 7 秒，连续几个请求很划算），但实测第三个请求起连接已死，
  * 复用手柄会卡住甚至重启；稳定性优先，退回一次一连接。
  */
-static esp_err_t http_get(const char *url, char **out_body)
+static esp_err_t request_node(const char *route, const char *address, char **out_body)
 {
-    for (int i = 0; time(NULL) < 1700000000 && i < 15; ++i) vTaskDelay(pdMS_TO_TICKS(1000));
-    ESP_LOGI(TAG, "HTTPS 时间 %lld", (long long)time(NULL));
-    if (time(NULL) < 1700000000) return ESP_ERR_TIMEOUT;
     http_body_t body = {0};
     body.cap = ONLINE_BODY_MAX;
     body.buf = psram_alloc(body.cap);
@@ -130,7 +137,11 @@ static esp_err_t http_get(const char *url, char **out_body)
     body.buf[0] = '\0';
 
     esp_http_client_config_t cfg = {
-        .url = url,
+        .host = address,
+        .port = 443,
+        .path = route,
+        .transport_type = HTTP_TRANSPORT_OVER_SSL,
+        .common_name = ONLINE_API_HOST,
         .method = HTTP_METHOD_GET,
         .timeout_ms = ONLINE_REQ_TIMEOUT_MS,
         .addr_type = HTTP_ADDR_TYPE_INET,
@@ -151,13 +162,13 @@ static esp_err_t http_get(const char *url, char **out_body)
         return ESP_FAIL;
     }
 
-    esp_err_t err = online_login_attach(client);
+    esp_err_t err = esp_http_client_set_header(client, "Host", ONLINE_API_HOST);
+    if (err == ESP_OK) err = online_login_attach(client);
     if (err == ESP_OK) err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
 
     if (err != ESP_OK) {
-        const char *route = url + strlen(ONLINE_API_BASE);
         ESP_LOGW(TAG, "%.*s 请求失败：%s", (int)strcspn(route, "?"), route, esp_err_to_name(err));
         free(body.buf);
         return err;
@@ -177,15 +188,89 @@ static esp_err_t http_get(const char *url, char **out_body)
     return ESP_OK;
 }
 
-static esp_err_t music_get(const char *url, char **body)
+static bool retryable(esp_err_t err)
 {
-    esp_err_t err = http_get(url, body);
-    if (err == ESP_ERR_HTTP_CONNECT || err == ESP_ERR_HTTP_CONNECTION_CLOSED ||
+    return err == ESP_ERR_HTTP_CONNECT || err == ESP_ERR_HTTP_CONNECTION_CLOSED ||
         err == ESP_ERR_HTTP_FETCH_HEADER || err == ESP_ERR_HTTP_READ_TIMEOUT ||
-        err == ESP_ERR_HTTP_EAGAIN || err == ESP_ERR_HTTP_INCOMPLETE_DATA || err == ESP_ERR_TIMEOUT) {
-        ESP_LOGW(TAG, "网络连接异常，重试一次");
-        vTaskDelay(pdMS_TO_TICKS(300));
-        err = http_get(url, body);
+        err == ESP_ERR_HTTP_EAGAIN || err == ESP_ERR_HTTP_INCOMPLETE_DATA || err == ESP_ERR_TIMEOUT;
+}
+
+static bool node_reachable(struct in_addr ip)
+{
+    struct sockaddr_in endpoint = {.sin_family = AF_INET, .sin_port = htons(443), .sin_addr = ip};
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) return false;
+    bool ready = false;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+        int result = connect(fd, (struct sockaddr *)&endpoint, sizeof(endpoint));
+        ready = result == 0;
+        if (!ready && errno == EINPROGRESS) {
+            fd_set writable;
+            FD_ZERO(&writable);
+            FD_SET(fd, &writable);
+            struct timeval wait = {.tv_usec = 750000};
+            int error = 0;
+            socklen_t size = sizeof(error);
+            ready = select(fd + 1, NULL, &writable, NULL, &wait) > 0 &&
+                    getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && !error;
+        }
+    }
+    close(fd);
+    return ready;
+}
+
+static esp_err_t http_get(const char *url, char **body)
+{
+    static atomic_uint preferred;
+    const char *route = url + strlen(ONLINE_API_BASE);
+    for (int wait = 0; time(NULL) < 1700000000 && wait < 15; ++wait) {
+        if (!wifi_mgr_is_connected()) return ESP_ERR_INVALID_STATE;
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    if (time(NULL) < 1700000000) return ESP_ERR_TIMEOUT;
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+    struct addrinfo *list = NULL;
+    struct in_addr nodes[CONFIG_LWIP_DNS_MAX_HOST_IP];
+    unsigned count = 0;
+    unsigned last = atomic_load(&preferred);
+    for (int attempt = 0; attempt < 2 && !count; ++attempt) {
+        if (!wifi_mgr_is_connected()) return ESP_ERR_INVALID_STATE;
+        if (attempt) vTaskDelay(pdMS_TO_TICKS(300));
+        if (getaddrinfo(ONLINE_API_HOST, NULL, &hints, &list) != 0) continue;
+        for (struct addrinfo *entry = list; entry && count < CONFIG_LWIP_DNS_MAX_HOST_IP; entry = entry->ai_next) {
+            struct in_addr ip = ((struct sockaddr_in *)entry->ai_addr)->sin_addr;
+            unsigned index = 0;
+            while (index < count && nodes[index].s_addr != ip.s_addr) ++index;
+            if (index < count || !ip.s_addr) continue;
+            if (count && ip.s_addr == last) {
+                nodes[count++] = nodes[0];
+                nodes[0] = ip;
+            } else nodes[count++] = ip;
+        }
+        freeaddrinfo(list);
+    }
+    if (!count) {
+        ESP_LOGW(TAG, "API DNS resolution failed");
+        return ESP_ERR_HTTP_CONNECT;
+    }
+    esp_err_t err = ESP_ERR_HTTP_CONNECT;
+    int64_t start = esp_timer_get_time();
+    unsigned attempts = count == 1 ? 2 : count;
+    bool tried = false;
+    for (unsigned attempt = 0; attempt < attempts; ++attempt) {
+        if (!wifi_mgr_is_connected()) return ESP_ERR_INVALID_STATE;
+        if (tried && esp_timer_get_time() - start >= 30000000) break;
+        if (attempt && count == 1) vTaskDelay(pdMS_TO_TICKS(300));
+        struct in_addr ip = nodes[attempt % count];
+        if (count > 1 && ip.s_addr != last && !node_reachable(ip) && (tried || attempt + 1 < count)) continue;
+        char address[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, &ip, address, sizeof(address))) continue;
+        ESP_LOGI(TAG, "HTTPS node %u/%u %s", attempt + 1, attempts, address);
+        tried = true;
+        err = request_node(route, address, body);
+        if (err == ESP_OK) atomic_store(&preferred, ip.s_addr);
+        if (!retryable(err)) break;
+        if (ip.s_addr == last) atomic_store(&preferred, 0);
     }
     return err;
 }
@@ -433,8 +518,6 @@ static int64_t json_int(const char *obj, const char *end, const char *key)
     return strtoll(v, NULL, 10);
 }
 
-#include <time.h>
-#include "esp_timer.h"
 int online_qr_request(const char *key, char *out, size_t len)
 {
     char url[320], *json = NULL;
@@ -472,7 +555,7 @@ esp_err_t online_api_search(const char *keywords, online_track_t *out, int max, 
     snprintf(url, sizeof(url), ONLINE_API_BASE "/search?keywords=%s&limit=%d&type=1", enc, max);
 
     char *json = NULL;
-    esp_err_t err = music_get(url, &json);
+    esp_err_t err = http_get(url, &json);
     if (err != ESP_OK) {
         return err;
     }
@@ -620,7 +703,7 @@ esp_err_t online_api_get_url(int64_t id, char *url, size_t url_len)
                  (long long)id, k_levels[i], ONLINE_API_REAL_IP);
 
         char *json = NULL;
-        esp_err_t err = music_get(req, &json);
+        esp_err_t err = http_get(req, &json);
         if (err != ESP_OK) return err;
 
         const char *end = json + strlen(json);

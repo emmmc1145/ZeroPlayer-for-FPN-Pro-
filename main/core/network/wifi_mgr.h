@@ -3,7 +3,7 @@
  *
  * wifi_mgr.h -- WiFi STA 管理（IDF 原生 esp_wifi，不走 Arduino）
  *
- * 参考工程 ESP32S3-IDF_AMOLED_LVGL-V8 用 Arduino 的
+ * 参考工程 C:\Users\sunyu\Documents\ESP32S3-IDF_AMOLED_LVGL-V8 用 Arduino 的
  * `WiFi.h` 做同样的事，但它的 `online_net.cpp` 头注释里记了一条硬约束：
  * Arduino core 与 lwIP 的 `u32_t` / `ip4_addr` 在同一个编译单元里会撞车
  * （`lwip/ip4_addr.h:63: expected ')' before numeric constant`）。
@@ -34,6 +34,7 @@ extern "C" {
 /** WPA2 密码上限 64 字节 + 结尾 '\0' */
 #define WIFI_MGR_PASS_MAX 65
 
+esp_err_t wifi_mgr_set_enabled(bool enabled);
 void wifi_mgr_retain(void);
 void wifi_mgr_release(void);
 bool wifi_mgr_has_credentials(void);

@@ -2,7 +2,6 @@
 #include "ui/clock_ui.h"
 
 #include "core/music/local_eq.h"
-#include "core/hardware/keys.h"
 #include "core/ui/font_ttf.h"
 #include <string.h>
 #include "core/ui/lvgl_port.h"
@@ -27,9 +26,6 @@ static const preset_t s_presets[] = {
 #define PRESET_COUNT (sizeof(s_presets) / sizeof(s_presets[0]))
 
 static lv_obj_t *s_buttons[PRESET_COUNT];
-static lv_obj_t *s_status;
-static lv_timer_t *s_poll;
-static uint32_t s_result_at;
 static lv_obj_t *s_page;
 static lv_obj_t *s_menu;
 static lv_obj_t *s_editor;
@@ -76,22 +72,6 @@ static void update_presets(local_eq_settings_t settings)
     }
 }
 
-static void poll_save(lv_timer_t *timer)
-{
-    (void)timer;
-    if (keys_take_upper_hold()) {
-        bool saved = local_eq_save();
-        const char *message = saved ? "EQ 已保存，请松开上键" : "保存失败，请松开上键";
-        lv_label_set_text(s_status, font_ttf_get() ? message : (saved ? "Saved - release key" : "Save failed"));
-        lv_obj_set_style_text_color(s_status, lv_color_hex(saved ? MUSIC_MINT : 0xff9080), 0);
-        s_result_at = lv_tick_get();
-    } else if (s_result_at && lv_tick_elaps(s_result_at) >= 2000) {
-        lv_label_set_text(s_status, "EQ");
-        lv_obj_set_style_text_color(s_status, lv_color_hex(MUSIC_WHITE), 0);
-        s_result_at = 0;
-    }
-}
-
 static void close_menu(void)
 {
     player_ui_resume();
@@ -108,14 +88,10 @@ static void back_clicked(lv_event_t *event)
 {
     (void)event;
     if (lvgl_port_touch_moved()) return;
-    if (!s_poll) {
+    if (lv_obj_is_hidden(s_editor)) {
         close_menu();
         return;
     }
-    poll_save(s_poll);
-    keys_watch_upper_hold(false);
-    lv_timer_delete(s_poll);
-    s_poll = NULL;
     lv_obj_set_hidden(s_editor, true);
     lv_obj_set_hidden(s_menu, false);
     lvgl_port_reset_gesture();
@@ -125,17 +101,11 @@ static void back_clicked(lv_event_t *event)
 static void show_editor(lv_event_t *event)
 {
     (void)event;
-    if (lvgl_port_touch_moved() || s_poll) return;
-    s_poll = lv_timer_create(poll_save, 80, NULL);
-    if (!s_poll) return;
+    if (lvgl_port_touch_moved() || !lv_obj_is_hidden(s_editor)) return;
     lvgl_port_set_swipe_cb(NULL);
     lvgl_port_reset_gesture();
-    s_result_at = 0;
-    lv_label_set_text(s_status, "EQ");
-    lv_obj_set_style_text_color(s_status, lv_color_hex(MUSIC_WHITE), 0);
     lv_obj_set_hidden(s_menu, true);
     lv_obj_set_hidden(s_editor, false);
-    keys_watch_upper_hold(true);
 }
 
 static void add_back(lv_obj_t *parent)
@@ -194,7 +164,7 @@ static void build_editor(local_eq_settings_t settings)
     lv_obj_set_style_radius(s_editor, 0, 0);
     lv_obj_set_hidden(s_editor, true);
     add_back(s_editor);
-    s_status = label(s_editor, "EQ", text_font(), 0, -198, MUSIC_WHITE);
+    label(s_editor, "EQ", text_font(), 0, -198, MUSIC_WHITE);
 
     for (int band = 0; band < EQ_BANDS; ++band) {
         int center_x = (band - 2) * 86;

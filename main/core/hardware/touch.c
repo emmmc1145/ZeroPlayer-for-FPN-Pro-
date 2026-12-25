@@ -41,18 +41,6 @@ esp_err_t touch_init(void)
     ESP_LOGI(TAG, "I²C0 就绪：SDA=%d SCL=%d %d kHz",
              (int)TOUCH_PIN_SDA, (int)TOUCH_PIN_SCL, TOUCH_I2C_FREQ_HZ / 1000);
 
-    /* 扫一遍总线，方便排查硬件焊接问题。只扫 0x01~0x77：
-     * 0x78~0x7F 是 I²C 规范保留段（1111_0xx 10-bit 前缀 / 1111_1xx 保留），
-     * 本板实测 0x7E 会假应答（某颗芯片对保留地址的 ACK），扫进去只会误导。 */
-    uint8_t found = 0;
-    for (uint8_t addr = 1; addr < 0x78; addr++) {
-        if (i2c_master_probe(s_i2c_bus, addr, 50) == ESP_OK) {
-            ESP_LOGI(TAG, "  总线设备 0x%02x", addr);
-            found++;
-        }
-    }
-    ESP_LOGI(TAG, "I²C0 扫描完成，共 %u 个设备", (unsigned)found);
-
     /* ---- 2. 面板 IO（把 I²C 总线包成 esp_lcd 的 io 句柄给触摸驱动用）---- */
     esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_CST820_CONFIG();
     /* ⚠ IDF 6.1 起 i2c_master_bus_add_device() 硬校验 scl_speed_hz > 0，

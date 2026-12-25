@@ -16,6 +16,8 @@
 #include "audio_types.h"
 
 #include <math.h>
+#include <atomic>
+#include "esp_heap_caps.h"
 #include <new>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,9 +27,15 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 /** 每次 i2s_channel_write 的默认超时（毫秒）。上层可覆盖。 */
 #define I2S_WRITE_TIMEOUT_DEFAULT 20
+
+#define PCM_RING_BYTES (256 * 1024)
+#define PCM_FEED_CHUNK 4096
+#define PCM_FEED_CORE 0
+#define PCM_FEED_PRIO 13
 
 class AudioSinkI2s : public AudioSink {
 public:
@@ -40,6 +48,12 @@ public:
 
     ~AudioSinkI2s() override
     {
+        if (pcm_ring_) {
+            feeder_stop_ = true;
+            xSemaphoreTake(feeder_done_, portMAX_DELAY);
+            vSemaphoreDelete(feeder_done_);
+            vRingbufferDeleteWithCaps(pcm_ring_);
+        }
         
 #if defined(CONFIG_ESPAUDIOCORE_DEBUG_DIAGNOSTICS)
         stat_dump();
@@ -214,12 +228,10 @@ public:
                     }
                     o32[i] = (int32_t)v;
                 }
-                if (process_pcm) {
-                    process_pcm(o32, n / channels, cur_rate, channels);
-                }
-                int rc = raw_write(o32, n * sizeof(int32_t), timeout_ms);
-                if (rc != AUDIO_OK) {
-                    return rc;
+                if (stop_flag_ && *stop_flag_) return AUDIO_ERR_NOT_SUPPORTED;
+                if (!process_pcm || !process_pcm(o32, n / channels, cur_rate, channels)) {
+                    int rc = enqueue_pcm(o32, n * sizeof(int32_t), timeout_ms);
+                    if (rc != AUDIO_OK) return rc;
                 }
             } else {
                 /* 16/24-bit 输出：先缩放到 int32，再收窄到目标位宽 */
@@ -240,7 +252,7 @@ public:
                 if (nb == 0) {
                     return AUDIO_ERR_IO;
                 }
-                int rc = raw_write(buf_b_, nb, timeout_ms);
+                int rc = enqueue_pcm(buf_b_, nb, timeout_ms);
                 if (rc != AUDIO_OK) {
                     return rc;
                 }
@@ -332,12 +344,10 @@ public:
                 }
             }
 
-            if (process_pcm && ob == 32) {
-                process_pcm(o32, n / ch, cur_rate, ch);
-            }
-            int rc = raw_write(o32, n * (size_t)(ob / 8), timeout_ms);
-            if (rc != AUDIO_OK) {
-                return rc;
+            if (stop_flag_ && *stop_flag_) return AUDIO_ERR_NOT_SUPPORTED;
+            if (ob != 32 || !process_pcm || !process_pcm(o32, n / ch, cur_rate, ch)) {
+                int rc = enqueue_pcm(o32, n * (size_t)(ob / 8), timeout_ms);
+                if (rc != AUDIO_OK) return rc;
             }
             done_samples += n;
         }
@@ -345,6 +355,68 @@ public:
         account_write(bytes, sb);
         return AUDIO_OK;
     }
+
+    bool start_feeder()
+    {
+        pcm_ring_ = xRingbufferCreateWithCaps(PCM_RING_BYTES, RINGBUF_TYPE_BYTEBUF,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!pcm_ring_) pcm_ring_ = xRingbufferCreateWithCaps(64 * 1024, RINGBUF_TYPE_BYTEBUF,
+                                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!pcm_ring_) return false;
+        feeder_done_ = xSemaphoreCreateBinary();
+        // Keep buffered output even when Wi-Fi has fragmented internal RAM.
+        if (feeder_done_ && (xTaskCreatePinnedToCoreWithCaps(feeder_task, "i2s_feed", 4096, this,
+                PCM_FEED_PRIO, nullptr, PCM_FEED_CORE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS ||
+                xTaskCreatePinnedToCoreWithCaps(feeder_task, "i2s_feed", 4096, this,
+                PCM_FEED_PRIO, nullptr, PCM_FEED_CORE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS)) {
+            AUDIO_LOGI("I2S PCM ring: %u bytes in PSRAM", (unsigned)xRingbufferGetCurFreeSize(pcm_ring_));
+            return true;
+        }
+        if (feeder_done_) vSemaphoreDelete(feeder_done_);
+        vRingbufferDeleteWithCaps(pcm_ring_);
+        pcm_ring_ = nullptr;
+        return false;
+    }
+
+    int enqueue_pcm(const void *data, size_t bytes, uint32_t timeout_ms)
+    {
+        if (!bytes) return AUDIO_OK;
+        if (!pcm_ring_ && !direct_) {
+            direct_ = !start_feeder();
+            if (direct_) AUDIO_LOGW("PCM ring unavailable, using direct I2S");
+        }
+        if (direct_) return raw_write(data, bytes, timeout_ms);
+        if (bytes > xRingbufferGetMaxItemSize(pcm_ring_)) return AUDIO_ERR_INVALID_ARG;
+        while (!feeder_error_) {
+            if (stop_flag_ && *stop_flag_) return AUDIO_ERR_NOT_SUPPORTED;
+            pending_ += bytes;
+            if (xRingbufferSend(pcm_ring_, data, bytes, pdMS_TO_TICKS(10))) return AUDIO_OK;
+            pending_ -= bytes;
+        }
+        return AUDIO_ERR_IO;
+    }
+
+    static void feeder_task(void *arg)
+    {
+        auto *self = static_cast<AudioSinkI2s *>(arg);
+        while (!self->feeder_stop_) {
+            size_t size = 0;
+            void *item = xRingbufferReceiveUpTo(self->pcm_ring_, &size, pdMS_TO_TICKS(10), PCM_FEED_CHUNK);
+            if (!item) continue;
+            while (self->paused_ && !self->discard_ && !self->feeder_stop_) vTaskDelay(pdMS_TO_TICKS(2));
+            if (!self->discard_ && !self->feeder_stop_ && !self->feeder_error_ &&
+                self->raw_write(item, size, I2S_WRITE_TIMEOUT_DEFAULT) == AUDIO_ERR_IO) {
+                self->feeder_error_ = true;
+            }
+            vRingbufferReturnItem(self->pcm_ring_, item);
+            self->pending_ -= size;
+        }
+        xSemaphoreGive(self->feeder_done_);
+        vTaskDeleteWithCaps(nullptr);
+    }
+
+    void pause_feeder(bool paused) override { paused_ = paused; }
+    bool has_pending_pcm() const override { return pending_.load() != 0; }
 
     /**
      * @brief 把缓冲写进 I2S，直到写完或被 stop 打断。
@@ -364,20 +436,20 @@ public:
 
         const uint8_t *p = (const uint8_t *)data;
         size_t left = bytes;
+        unsigned timeouts = 0;
 
         while (left > 0) {
-            if (stop_flag_ && *stop_flag_) {
+            if (feeder_stop_ || discard_ || (stop_flag_ && *stop_flag_)) {
                 return AUDIO_ERR_NOT_SUPPORTED;
             }
             size_t written = 0;
             esp_err_t err = i2s_channel_write(tx_, p, left, &written, tmo);
-            if (err == ESP_OK && written > 0) {
+            if (err == ESP_OK || err == ESP_ERR_TIMEOUT) {
+                if (written) timeouts = 0;
+                else if (err == ESP_OK || ++timeouts >= 25) return AUDIO_ERR_IO;
                 p += written;
                 left -= written;
                 continue;
-            }
-            if (err == ESP_ERR_TIMEOUT) {
-                continue; /* DMA 满：继续等（可被 stop 打断） */
             }
             AUDIO_LOGE("i2s_channel_write failed: %s", esp_err_to_name(err));
             return AUDIO_ERR_IO;
@@ -408,6 +480,7 @@ public:
         if (hz == cur_rate) {
             return AUDIO_OK;
         }
+        flush();
 
         i2s_std_clk_config_t clk = {};
         clk.sample_rate_hz = hz;
@@ -463,6 +536,7 @@ public:
         if (hw_bits == cur_hw_bits && channels == cur_channels && bits == cur_src_bits) {
             return AUDIO_OK;
         }
+        flush();
 
         i2s_slot_bit_width_t slot;
         i2s_data_bit_width_t data;
@@ -532,8 +606,9 @@ public:
 
     int flush() override
     {
-        /* 停写即可：auto_clear_after_cb 打开时 DMA 空后 I2S 自动发零，
-         * 不会卡在最后一个电平上产生爆音。 */
+        discard_ = true;
+        while (has_pending_pcm()) vTaskDelay(1);
+        discard_ = false;
         return AUDIO_OK;
     }
 
@@ -550,7 +625,7 @@ public:
         if (i2s_channel_get_info(tx_, &info) != ESP_OK) {
             return 0;
         }
-        return info.total_dma_buf_size;
+        return info.total_dma_buf_size + pending_.load();
     }
 
 private:
@@ -639,6 +714,11 @@ private:
     uint8_t                cur_src_bits = 0;  /**< 当前源位宽 */
     uint8_t                cur_hw_bits = 0;   /**< 当前硬件槽宽 */
     const volatile bool   *stop_flag_ = nullptr;
+    RingbufHandle_t pcm_ring_ = nullptr;
+    SemaphoreHandle_t feeder_done_ = nullptr;
+    std::atomic<size_t> pending_{0};
+    std::atomic<bool> feeder_stop_{false}, feeder_error_{false}, discard_{false}, paused_{false};
+    bool direct_ = false;
 
     espaudiocore_pcm_cb_t  pcm_cb_ = nullptr; /**< FFT / 波形旁路回调 */
     void                  *pcm_user_ = nullptr; /**< 旁路回调 user 指针 */

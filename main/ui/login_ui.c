@@ -23,8 +23,8 @@ static void start(lv_event_t *e)
 {
     if (lvgl_port_touch_moved()) return;
     if (online_login_is_logged_in()) {
-        online_login_logout();
-        close_cb(e);
+        if (online_login_logout()) close_cb(e);
+        else lv_label_set_text(hint,"删除失败，请检查 TF 卡后重试");
         return;
     }
     lv_obj_add_flag(action,LV_OBJ_FLAG_HIDDEN);
@@ -67,7 +67,7 @@ static void refresh(lv_timer_t *t)
     lv_obj_add_flag(qr,LV_OBJ_FLAG_HIDDEN);
     if (code == 1) text = "正在同步时间";
     else if (code != 0) {
-        text = code==803 ? "已登录（本次开机有效）" : code==800 ? "二维码已过期" : code==-2 ? "上次请求结束中，请稍后重试" : "登录失败，请检查网络和时间";
+        text = code==803 ? (online_login_saved() ? "已登录（已保存至 TF 卡）" : "已登录（仅本次开机有效）") : code==800 ? "二维码已过期" : code==-2 ? "上次请求结束中，请稍后重试" : "登录失败，请检查网络和时间";
         lv_label_set_text(lv_obj_get_child(action,0),code==803 ? "退出登录" : "重新获取");
         lv_obj_clear_flag(action,LV_OBJ_FLAG_HIDDEN);
     }

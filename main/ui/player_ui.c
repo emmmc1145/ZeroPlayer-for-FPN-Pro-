@@ -49,10 +49,7 @@
 #define COLOR_META_DIM 0x99A3B2 /* 文件信息行：再暗一档，仍保证可读（原来是 0x6C7686，太淡） */
 #define COLOR_ORDER_ON MUSIC_MINT /* 播放顺序图标的"已开启"色（单曲/随机） */
 
-/* 封面之上的压暗蒙版。只有控制层显示时才需要它：那层黑色是为了让白色图标在亮封面上
-   也看得清；控制层收起来以后用户是来看图的，蒙版必须一起撤掉，否则整张封面发灰。 */
-#define SCRIM_OPA     LV_OPA_50
-#define FADE_MS       130 /* 控制层/蒙版的淡入淡出时长（见 toggle_controls 的帧预算注释） */
+#define FADE_MS       130
 #define UI_ANIM_SELFTEST 0 /* 临时：自动开关控制层测帧时间，验完改 0 */
 
 /* ---------------- 布局（460x460） ---------------- */
@@ -87,8 +84,8 @@ static bool swipe_consumed(void)
     return lvgl_port_touch_moved();
 }
 static lv_obj_t *s_ui;           /* 所有控制件的容器：点背景空白处可整体淡出/淡入 */
-static lv_obj_t *s_cover;        /* 背景封面（460x460，铺满整屏，最底层） */
-static lv_obj_t *s_cover_scrim;  /* 封面之上的黑色半透明蒙版：压暗背景、保对比 */
+static lv_obj_t *s_cover;
+
 static lv_obj_t *s_title;        /* 顶部歌名（白） */
 static lv_obj_t *s_meta;         /* 歌名下方第一行：演唱者（浅灰） */
 static lv_obj_t *s_info;         /* 歌名下方第二行：格式 | 采样率 | 位深（更暗一点） */
@@ -112,7 +109,7 @@ static lv_obj_t *s_time_total;
 static lv_obj_t *s_play_sym;
 static bool s_playing;
 static bool s_ui_visible = true;  /* 控制界面是否可见（点背景切换） */
-static lv_anim_t s_ui_anim;     /* 控制层淡入淡出：常驻，别用栈上的 */static lv_anim_t s_scrim_anim;  /* 蒙版淡入淡出：收起控制层时连压暗一起撤掉 */
+static lv_anim_t s_ui_anim;
 static player_ui_action_cb_t s_action_cb;
 
 /**
@@ -254,10 +251,10 @@ static void bar_event(lv_event_t *event)
     }
 }
 
-static void local_menu_clicked(lv_event_t *event)
+static void playback_menu_clicked(lv_event_t *event)
 {
     (void)event;
-    if (!swipe_consumed() && !online_ui_has_track()) local_eq_ui_show();
+    if (!swipe_consumed()) local_eq_ui_show();
 }
 
 static void play_clicked_cb(lv_event_t *e)
@@ -281,7 +278,7 @@ static void prev_next_clicked_cb(lv_event_t *e)
 
 void player_ui_refresh_quick_panel(void)
 {
-    const void *cover = s_cover && !lv_obj_has_flag(s_cover, LV_OBJ_FLAG_HIDDEN) ? lv_image_get_src(s_cover) : NULL;
+    const void *cover = s_cover ? lv_image_get_src(s_cover) : NULL;
     quick_panel_track(s_title ? lv_label_get_text(s_title) : "", s_meta ? lv_label_get_text(s_meta) : "", cover, s_playing);
 }
 
@@ -313,12 +310,6 @@ static void ui_opa_anim_cb(void *var, int32_t value)
     lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
 }
 
-/** 蒙版淡入淡出的执行回调：改的是它自己背景的不透明度 */
-static void scrim_opa_anim_cb(void *var, int32_t value)
-{
-    lv_obj_set_style_bg_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
-}
-
 /** 淡出结束：真正藏起来，省掉后续无谓的绘制 */
 static void ui_fade_done_cb(lv_anim_t *a)
 {
@@ -333,6 +324,7 @@ static void toggle_controls(void)
     if (s_ui == NULL) {
         return;
     }
+    if (s_ui_visible && (!s_cover || !lv_image_get_src(s_cover))) return;
     s_ui_visible = !s_ui_visible;
     if (s_ui_visible) {
         lv_obj_set_hidden(s_ui, false);
@@ -347,19 +339,6 @@ static void toggle_controls(void)
     lv_anim_set_path_cb(&s_ui_anim, lv_anim_path_ease_in_out);
     lv_anim_set_completed_cb(&s_ui_anim, ui_fade_done_cb);
     lv_anim_start(&s_ui_anim);
-
-    /* 蒙版跟着一起走：收起控制层时把压暗撤到全透明（封面才是原色），
-       唤出控制层时再压回去。起点取当前实际值，连点几下也不会跳变。 */
-    if (s_cover_scrim != NULL) {
-        lv_opa_t from = lv_obj_get_style_bg_opa(s_cover_scrim, 0);
-        lv_anim_init(&s_scrim_anim);
-        lv_anim_set_var(&s_scrim_anim, s_cover_scrim);
-        lv_anim_set_exec_cb(&s_scrim_anim, scrim_opa_anim_cb);
-        lv_anim_set_values(&s_scrim_anim, (int32_t)from,
-                           (int32_t)(s_ui_visible ? SCRIM_OPA : LV_OPA_TRANSP));
-        lv_anim_set_duration(&s_scrim_anim, FADE_MS);
-        lv_anim_start(&s_scrim_anim);
-    }
 }
 
 /**
@@ -419,7 +398,6 @@ static void player_swipe_cb(lv_dir_t dir)
 void player_ui_resume(void)
 {
     player_ui_set_order(s_order);
-    if (s_menu_icon) lv_obj_set_hidden(s_menu_icon, online_ui_has_track());
     if (online_ui_has_track() && !s_ui_visible) toggle_controls();
     lvgl_port_reset_gesture();                 /* 换页时把上一手的起点作废，否则紧接着的上划可能判不出方向 */
     lvgl_port_set_swipe_cb(player_swipe_cb);   /* 从别的页面回来，把播放页的手势装回去 */
@@ -455,9 +433,6 @@ void player_ui_show(void)
 
     s_ui_visible = true;
 
-    /* ---- 背景层：封面图 + 黑色蒙版（必须先建，后面的控件才叠在上面） ----
-     * 封面由 cover_art 模块在解码过程中逐条横带填充，这里只负责"摆好位置等它来"。
-     * 蒙版不透明度 50%：亮色封面上白图标仍然清楚，暗色封面也不至于压成纯黑。 */
     s_cover = lv_image_create(s_scr);
     lv_obj_remove_style_all(s_cover);
     lv_obj_set_size(s_cover, SCR_W, SCR_H);
@@ -467,16 +442,6 @@ void player_ui_show(void)
     lv_obj_set_scrollable(s_cover, false);
     lv_obj_set_hidden(s_cover, true); /* 没有封面时整层不参与绘制 */
 
-    s_cover_scrim = lv_obj_create(s_scr);
-    lv_obj_remove_style_all(s_cover_scrim);
-    lv_obj_set_size(s_cover_scrim, SCR_W, SCR_H);
-    lv_obj_set_pos(s_cover_scrim, 0, 0);
-    lv_obj_set_style_bg_color(s_cover_scrim, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(s_cover_scrim, SCRIM_OPA, 0);
-    lv_obj_set_clickable(s_cover_scrim, false);
-    lv_obj_set_scrollable(s_cover_scrim, false);
-    lv_obj_set_hidden(s_cover_scrim, true);
-
     /* ---- 控制层容器：所有控件都挂在它下面 ----
      * 点背景空白处可以整体淡出/淡入，做"沉浸看封面"的效果。容器自己不拦截
      * 触摸、不滚动，透明度变化时 LVGL 会把整棵子树合成一层再统一变透明。 */
@@ -484,6 +449,8 @@ void player_ui_show(void)
     lv_obj_remove_style_all(s_ui);
     lv_obj_set_size(s_ui, SCR_W, SCR_H);
     lv_obj_set_pos(s_ui, 0, 0);
+    lv_obj_set_style_bg_color(s_ui, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_ui, LV_OPA_50, 0);
     lv_obj_set_clickable(s_ui, false);
     lv_obj_set_scrollable(s_ui, false);
 
@@ -622,7 +589,7 @@ void player_ui_show(void)
                               SCR_W - 44, ROW_BOTTOM_Y);
     lv_obj_set_clickable(s_menu_icon, true);
     lv_obj_set_ext_click_area(s_menu_icon, 18);
-    lv_obj_add_event_cb(s_menu_icon, local_menu_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_menu_icon, playback_menu_clicked, LV_EVENT_CLICKED, NULL);
     press_feedback_attach(s_menu_icon);
 
     /* ---- 顶部提示条（默认隐藏，用来报"解码失败"这类一次性状态） ----
@@ -815,9 +782,7 @@ void player_ui_set_cover(const void *src)
         lv_image_set_src(s_cover, NULL);
         if (quick_panel_visible()) quick_panel_cover(NULL);
         lv_obj_set_hidden(s_cover, true);
-        if (s_cover_scrim) {
-            lv_obj_set_hidden(s_cover_scrim, true);
-        }
+        if (!s_ui_visible) toggle_controls();
         return;
     }
     /* 画布是 CPU1 上的解码任务写的，而读它的是 CPU0 上的绘制：那份失效由
@@ -826,7 +791,6 @@ void player_ui_set_cover(const void *src)
     lv_image_set_src(s_cover, src);
     if (quick_panel_visible()) quick_panel_cover(src);
     lv_obj_set_hidden(s_cover, false);
-    lv_obj_set_hidden(s_cover_scrim, false);
     /* 换图不改变尺寸，但内容变了，整块区域都要重画一次 */
     lv_obj_invalidate(s_scr);
 }
@@ -843,7 +807,6 @@ void player_ui_destroy(void)
     }
     s_ui = NULL;
     s_cover = NULL;
-    s_cover_scrim = NULL;
     s_seek_session = 0;
     s_dragging = false;
     s_bar = NULL;
