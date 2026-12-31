@@ -1,5 +1,6 @@
 #include "core/hardware/audio/audio_out.h"
 #include "core/network/wireless_mode.h"
+#include "core/hardware/usb_disk.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -42,7 +43,7 @@ esp_err_t audio_out_init(i2s_chan_handle_t *tx_out)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(AUDIO_I2S_PORT, I2S_ROLE_MASTER);
     /* 必须在 i2s_new_channel 之前覆盖默认的 6x240，否则改了也不生效 */
     chan_cfg.dma_desc_num = wireless_enabled() ? 6 : 9;
-    chan_cfg.dma_frame_num = AUDIO_DMA_FRAME_NUM;
+    chan_cfg.dma_frame_num = boot_mode_get() == BOOT_UAC ? 96 : (wireless_enabled() ? 256 : AUDIO_DMA_FRAME_NUM);
     chan_cfg.auto_clear = true; /* 下溢时自动补 0，避免重复播放最后一段旧数据 */
 
     esp_err_t err = i2s_new_channel(&chan_cfg, &s_tx, NULL);
@@ -87,7 +88,7 @@ esp_err_t audio_out_init(i2s_chan_handle_t *tx_out)
     i2s_chan_info_t info = {0};
     if (i2s_channel_get_info(s_tx, &info) == ESP_OK) {
         ESP_LOGI(TAG, "I2S1 就绪：BCK=52 WS=51 DOUT=50，DMA %dx%d 帧（%u 字节）",
-                 (int)chan_cfg.dma_desc_num, AUDIO_DMA_FRAME_NUM, (unsigned)info.total_dma_buf_size);
+                 (int)chan_cfg.dma_desc_num, (int)chan_cfg.dma_frame_num, (unsigned)info.total_dma_buf_size);
     }
 
     /* 这里必须自己 enable：

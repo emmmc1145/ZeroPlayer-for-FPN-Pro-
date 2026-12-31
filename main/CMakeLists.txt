@@ -28,6 +28,7 @@ idf_component_register(
         "core/hardware/display.c"
         "core/hardware/sd_card.c"
         "core/hardware/usb_disk.c"
+        "core/hardware/usb_audio.c"
         "core/hardware/touch.c"
         "core/hardware/keys.c"
         "core/hardware/board_clock.c"
@@ -115,6 +116,13 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 # Synchronous single-LUN access and host eject detection.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     idf_component_get_property(usb_lib espressif__esp_tinyusb COMPONENT_LIB)
+    # Keep the class driver and consumers on the same TinyUSB configuration.
+    idf_component_get_property(tusb_lib espressif__tinyusb COMPONENT_LIB)
+    foreach(lib ${tusb_lib} ${usb_lib} ${COMPONENT_LIB})
+        target_compile_definitions(${lib} PRIVATE CFG_TUD_AUDIO=1 CFG_TUD_AUDIO_ENABLE_EP_OUT=1
+            CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=1 CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX=584
+            CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ=9216)
+    endforeach()
     foreach(cb read10 write10 start_stop test_unit_ready)
         target_compile_definitions(${usb_lib} PRIVATE "tud_msc_${cb}_cb=default_msc_${cb}_cb")
     endforeach()

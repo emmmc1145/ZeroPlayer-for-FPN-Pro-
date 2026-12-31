@@ -48,7 +48,8 @@ static esp_err_t save_value(const char *key, uint8_t value)
 esp_err_t wireless_mode_save(wireless_mode_t mode)
 {
     if ((unsigned)mode > RADIO_RF) return ESP_ERR_INVALID_ARG;
-    return save_value("radio_mode", mode);
+    esp_err_t err = save_value("radios", atomic_load(&radios));
+    return err == ESP_OK ? save_value("radio_mode", mode) : err;
 }
 
 esp_err_t wireless_radio_set(wireless_radio_t radio, bool enabled)

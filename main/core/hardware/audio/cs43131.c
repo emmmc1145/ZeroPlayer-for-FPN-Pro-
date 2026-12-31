@@ -55,6 +55,15 @@ static const char *TAG = "cs43131";
 #define REG_PCM_MUTE_CTL   0x090003  /* PCM 静音/软斜坡/自动静音控制 */
 #define REG_PCM_PATH_CTL   0x090004  /* PCM 路径信号控制 2（极性/复制/交换） */
 #define REG_HV_MODE        0x0B0000  /* Class H 高压模式控制 */
+#define REG_HP_DETECT      0x0D0000
+#define REG_HP_STATUS      0x0D0001
+#define HP_DETECT_ENABLE   (3U << 6)
+#define HP_DETECT_INVERT   (1U << 5)
+#define HP_DETECT_RISE_250MS (1U << 3)
+#define HP_STATUS_PLUG     (1U << 6)
+#define HP_STATUS_UNPLUG   (1U << 5)
+#define HP_STATUS_TIMEOUT_MS 10
+
 #define REG_INT_STATUS1    0x0F0000  /* 中断状态 1（读一次清 sticky） */
 
 /* 0x010006 系统时钟源：Direct XTAL + 24.576MHz（MCLK_SRC_SEL=00, MCLK_INT=0） */
@@ -163,7 +172,7 @@ static esp_err_t cs43131_write_reg(uint32_t addr, uint8_t dat)
     return ret;
 }
 
-static esp_err_t cs43131_read_reg(uint32_t addr, uint8_t *dst)
+static esp_err_t cs43131_read_reg_timeout(uint32_t addr, uint8_t *dst, int timeout_ms)
 {
     uint8_t wbuf[4];
     wbuf[0] = (uint8_t)((addr >> 16) & 0xff);
@@ -175,7 +184,24 @@ static esp_err_t cs43131_read_reg(uint32_t addr, uint8_t *dst)
         return ESP_ERR_INVALID_STATE;
     }
     return i2c_master_transmit_receive(s_i2c_dev, wbuf, sizeof(wbuf), dst, 1,
-                                       CS43131_I2C_TIMEOUT_MS);
+                                       timeout_ms);
+}
+
+static esp_err_t cs43131_read_reg(uint32_t addr, uint8_t *dst)
+{
+    return cs43131_read_reg_timeout(addr, dst, CS43131_I2C_TIMEOUT_MS);
+}
+
+esp_err_t cs43131_headphone_present(bool *present)
+{
+    if (!present) return ESP_ERR_INVALID_ARG;
+    uint8_t status;
+    esp_err_t err = cs43131_read_reg_timeout(REG_HP_STATUS, &status, HP_STATUS_TIMEOUT_MS);
+    if (err != ESP_OK) return err;
+    status &= HP_STATUS_PLUG | HP_STATUS_UNPLUG;
+    if (status != HP_STATUS_PLUG && status != HP_STATUS_UNPLUG) return ESP_ERR_INVALID_STATE;
+    *present = status == HP_STATUS_PLUG;
+    return ESP_OK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -407,6 +433,12 @@ esp_err_t cs43131_init(void)
     ESP_LOGI(TAG, "reg 0x040018 (asp)  = 0x%02x", v);
     cs43131_read_reg(REG_ASP_CH_LOC_A, &v);
     ESP_LOGI(TAG, "reg 0x050000 (ch1loc)= 0x%02x", v);
+
+    /* CN3 pin 4 is the normally closed switch on OUTL. Insertion opens
+       the switch and lets HP_DETECT rise, so invert before debouncing. */
+    ret = cs43131_write_reg(REG_HP_DETECT,
+                            HP_DETECT_ENABLE | HP_DETECT_INVERT | HP_DETECT_RISE_250MS);
+    if (ret != ESP_OK) ESP_LOGW(TAG, "headphone detect unavailable: %s", esp_err_to_name(ret));
 
     s_cur_rate = 48000;
     ESP_LOGI(TAG, "CS43131 init OK (48kHz, direct XTAL 24.576MHz)");

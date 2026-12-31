@@ -11,7 +11,9 @@
 #include "ui/settings_ui.h"
 #include "ui/bt_ui.h"
 #include "ui/net_panel.h"
+#include "core/hardware/usb_audio.h"
 #include "core/network/wireless_mode.h"
+#include "app_settings.h"
 #include "core/network/bt_music.h"
 #include "core/network/wifi_mgr.h"
 #include "esp_system.h"
@@ -40,7 +42,7 @@ static const char *TAG = "settings_ui";
 #define SCR_H        460
 #define HEAD_H       72                        /* 顶部标题栏高度 */
 #define ROW_W        424
-#define ROW_H        82
+#define ROW_H        66
 #define ROW_GAP      10
 #define ROW_RADIUS   22
 #define LIST_Y       78
@@ -140,7 +142,7 @@ static lv_obj_t *wireless_panel(lv_obj_t *parent, const char *title)
 static void restart_clicked(lv_event_t *event)
 {
     if (lvgl_port_touch_moved()) return;
-    if (wireless_mode_save(s_pending) == ESP_OK) esp_restart();
+    if (app_settings_save_locked() == ESP_OK && wireless_mode_save(s_pending) == ESP_OK) esp_restart();
     lv_label_set_text(lv_event_get_user_data(event), font_ttf_get() ? "保存失败，请重试" : "Save failed. Retry.");
 }
 
@@ -300,6 +302,45 @@ static void time_clicked(lv_event_t *event)
     }
 }
 
+static lv_obj_t *rate_label, *rate_hint;
+
+static void show_rate(void)
+{
+    uint32_t hz = usb_audio_rate();
+    lv_label_set_text_fmt(rate_label, font_ttf_get() ? "UAC 采样率   %s kHz" : "UAC   %s kHz",
+                          hz == 88200 ? "88.2" : hz == 96000 ? "96" : "48");
+}
+
+static void choose_rate(lv_event_t *event)
+{
+    if (lvgl_port_touch_moved()) return;
+    uint32_t hz = (uintptr_t)lv_event_get_user_data(event);
+    if (usb_audio_save_rate(hz) != ESP_OK) {
+        lv_label_set_text(rate_hint, font_ttf_get() ? "保存失败，请重试" : "Save failed");
+        return;
+    }
+    show_rate();
+    wireless_back();
+}
+
+static void rate_clicked(lv_event_t *event)
+{
+    if (lvgl_port_touch_moved() || s_wireless) return;
+    s_wireless = wireless_panel(s_scr, "UAC   /   24 bit");
+    lvgl_port_set_swipe_cb(wireless_swipe);
+    const uint32_t rates[] = {48000, 88200, 96000};
+    const char *names[] = {"48 kHz", "88.2 kHz", "96 kHz"};
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *btn = net_btn(s_wireless, 18, 100 + i * 88, ROW_W, names[i],
+                                choose_rate, (void *)(uintptr_t)rates[i]);
+        lv_obj_set_height(btn, 68);
+        if (usb_audio_rate() == rates[i]) lv_obj_set_style_bg_color(btn, lv_color_hex(0x245A68), 0);
+    }
+    rate_hint = lv_label_create(s_wireless);
+    lv_label_set_text(rate_hint, font_ttf_get() ? "下次进入 UAC 模式时生效" : "Applies on next UAC boot");
+    lv_obj_align(rate_hint, LV_ALIGN_BOTTOM_MID, 0, -42);
+}
+
 static void back_clicked_cb(lv_event_t *e)
 {
     (void)e;
@@ -310,7 +351,7 @@ static void back_clicked_cb(lv_event_t *e)
 }
 
 /** 建一个操作行：左侧文字、右侧箭头 */
-static void make_item(int index, const char *symbol, const char *text, lv_event_cb_t cb)
+static lv_obj_t *make_item(int index, const char *symbol, const char *text, lv_event_cb_t cb)
 {
     lv_obj_t *row = lv_obj_create(s_scr);
     lv_obj_remove_style_all(row);
@@ -342,6 +383,7 @@ static void make_item(int index, const char *symbol, const char *text, lv_event_
     lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, -24, 0);
 
     lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, NULL);
+    return label;
 }
 
 void settings_ui_show_quick(void)
@@ -397,6 +439,8 @@ void settings_ui_show_from(bool from_list)
     make_item(2, NULL, font_ttf_get() ? "时间调节" : "Set time", time_clicked);
     make_item(3, LV_SYMBOL_WIFI, font_ttf_get() ? "无线通信" : "Wireless", wireless_clicked);
 
+    rate_label = make_item(4, LV_SYMBOL_USB, "", rate_clicked);
+    show_rate();
     lv_screen_load(s_scr);
     s_visible = true;
     ESP_LOGI(TAG, "播放设置页已打开（音量 / 界面 / 时间 / 无线通信）");

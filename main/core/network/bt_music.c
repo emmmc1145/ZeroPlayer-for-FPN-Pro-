@@ -1,6 +1,8 @@
 #include "core/network/bt_music.h"
 #include "core/network/wireless_mode.h"
 #include "core/network/bt_encoder.h"
+#include "core/hardware/audio/cs43131.h"
+#include "esp_heap_caps.h"
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
@@ -29,6 +31,8 @@ typedef struct {
     };
 } event_t;
 
+#define JACK_POLL_US 100000
+
 static const char *TAG = "bt_music";
 static QueueHandle_t s_events;
 static atomic_bool s_shutting_down, s_profile_down;
@@ -38,6 +42,8 @@ static atomic_int s_preference = -1;
 static bt_music_device_t s_target;
 static bool s_initialized, s_reconnect, s_failed;
 static bool s_started, s_fallback, s_audio_error;
+static bool s_jack_clear, s_jack_suspending;
+static int64_t s_next_jack_poll;
 static bool s_recovering;
 static unsigned s_recoveries;
 static int64_t s_last_recovery;
@@ -62,7 +68,11 @@ static void state(bt_music_state_t value)
     s_view.automatic = s_automatic;
     portEXIT_CRITICAL(&s_lock);
     s_since = esp_timer_get_time();
-    ESP_LOGI(TAG, "state %d, internal free %u", value, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    ESP_LOGI(TAG, "state %d, internal free %u, largest %u, minimum %u", value,
+             (unsigned)heap_caps_get_free_size(caps),
+             (unsigned)heap_caps_get_largest_free_block(caps),
+             (unsigned)heap_caps_get_minimum_free_size(caps));
 }
 
 void bt_music_snapshot(bt_music_view_t *view)
@@ -272,6 +282,7 @@ static void audio_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
         if (param->media_ctrl_stat.status == ESP_A2D_MEDIA_CTRL_ACK_SUCCESS) {
             if (param->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY) post((event_t){.type = READY});
             if (param->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_START) post((event_t){.type = STARTED});
+            if (param->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_SUSPEND) post((event_t){.type = SUSPENDED});
         }
         break;
     default: break;
@@ -332,14 +343,29 @@ static void connect_target(void)
         .br1 = 1, .br2 = 0xf4, .br3 = 0,
     };
     s_codec.type = ESP_A2D_MCT_NON_A2DP;
-    s_started = false;
+    s_started = s_jack_clear = s_jack_suspending = false;
+    s_next_jack_poll = 0;
     s_reconnect = s_failed = false;
     state(BT_CONNECTING);
-    int priority = bt_music_prefers_aac() && !s_fallback ? 0 : 1;
-    ESP_LOGI(TAG, "preferred=%s fallback=%d", priority ? "SBC" : "AAC", s_fallback);
-    s_pending = 2;
-    if (esp_a2d_source_register_stream_endpoint(1 - priority, &sbc) != ESP_OK ||
-        esp_a2d_source_register_stream_endpoint(priority, &aac) != ESP_OK) {
+    /* Bluedroid picks one local rate before matching the sink. Give the
+       preferred codec separate SEPs so a 48-only sink can match too. */
+    bool prefer_aac = bt_music_prefers_aac() && !s_fallback;
+    esp_a2d_mcc_t primary = prefer_aac ? aac : sbc;
+    esp_a2d_mcc_t second = primary;
+    if (prefer_aac) {
+        second.cie.m24_info.samp_freq1 = 0;
+        second.cie.m24_info.samp_freq2 = ESP_A2D_M24_CIE_SF2_48K;
+        sbc.cie.sbc_info.samp_freq |= ESP_A2D_SBC_CIE_SF_48K;
+    } else {
+        second.cie.sbc_info.samp_freq = ESP_A2D_SBC_CIE_SF_48K;
+        aac.cie.m24_info.samp_freq2 = ESP_A2D_M24_CIE_SF2_48K;
+    }
+    ESP_LOGI(TAG, "preferred=%s fallback=%d", prefer_aac ? "AAC" : "SBC", s_fallback);
+    s_pending = 3;
+    /* Install SBC first, including when switching the preferred codec. */
+    if (esp_a2d_source_register_stream_endpoint(prefer_aac ? 2 : 0, prefer_aac ? &sbc : &primary) != ESP_OK ||
+        esp_a2d_source_register_stream_endpoint(1, &second) != ESP_OK ||
+        esp_a2d_source_register_stream_endpoint(prefer_aac ? 0 : 2, prefer_aac ? &primary : &aac) != ESP_OK) {
         s_pending = 0;
         state(BT_FAILED);
     }
@@ -382,9 +408,46 @@ static void recover_stream(bool stalled)
     if (stalled && !s_audio_error) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
 }
 
+static void suspend_for_jack(void)
+{
+    s_jack_suspending = true;
+    esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_SUSPEND);
+}
+
+static void poll_headphone(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now < s_next_jack_poll) return;
+    bool first = s_next_jack_poll == 0;
+    s_next_jack_poll = now + JACK_POLL_US;
+    bool present = false;
+    esp_err_t err = cs43131_headphone_present(&present);
+    bool clear = err == ESP_OK && !present;
+    bool changed = s_jack_clear != clear;
+    s_jack_clear = clear;
+    if (first || changed) {
+        ESP_LOGI(TAG, "headphone jack: %s", err != ESP_OK ? esp_err_to_name(err) :
+                 present ? "inserted" : "empty");
+    }
+    if (!clear) {
+        if (s_view.state == BT_STREAMING || changed) {
+            bt_encoder_stop();
+            s_recovering = s_audio_error = false;
+            s_recoveries = 0;
+            state(BT_CONNECTED);
+        }
+    } else if (changed) {
+        s_since = now;
+        s_retry = now;
+    }
+    /* An insertion can overlap a START already pending in the stack. Keep
+       trying SUSPEND until it completes, even if the plug is removed meanwhile. */
+    if ((!clear && s_started) || s_jack_suspending) suspend_for_jack();
+}
+
 static void start_stream(void)
 {
-    if (!s_started || s_codec.type == ESP_A2D_MCT_NON_A2DP) return;
+    if (!s_jack_clear || s_jack_suspending || !s_started || s_codec.type == ESP_A2D_MCT_NON_A2DP) return;
     if (s_view.state != BT_CONNECTED && s_view.state != BT_STREAMING) return;
     if ((s_fallback && s_codec.type != ESP_A2D_MCT_SBC) || !bt_encoder_start(&s_codec, s_handle, s_mtu)) {
         audio_failure();
@@ -485,19 +548,27 @@ static void handle_event(event_t *event)
             remember_target();
             s_automatic = false;
             state(BT_CONNECTED);
+            poll_headphone();
             start_stream();
         }
         break;
     case READY:
-        if (current == BT_CONNECTED && !s_started && !(s_recovering && s_audio_error))
+        if (current == BT_CONNECTED && s_jack_clear && !s_jack_suspending && !s_started &&
+            !(s_recovering && s_audio_error))
             esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);
         break;
     case STARTED:
-        if (current != BT_CONNECTED && current != BT_CONNECTING) break;
+        if (current != BT_CONNECTED && current != BT_CONNECTING && current != BT_STREAMING) break;
+        if (s_started) break;
         s_started = true;
-        start_stream();
+        if (current == BT_CONNECTED && !s_jack_clear) suspend_for_jack();
+        else start_stream();
         break;
     case SUSPENDED:
+        if (s_jack_suspending) {
+            s_jack_suspending = false;
+            s_since = s_retry = esp_timer_get_time();
+        }
         s_started = false;
         if (current == BT_STREAMING) recover_stream(false);
         break;
@@ -578,6 +649,10 @@ static void worker(void *arg)
     (void)arg;
     event_t event;
     for (;;) {
+        if (wireless_radio_enabled(WIRELESS_BT) &&
+            (s_view.state == BT_CONNECTED || s_view.state == BT_STREAMING)) {
+            poll_headphone();
+        }
         TickType_t delay = s_view.state == BT_STREAMING ? 0 : pdMS_TO_TICKS(100);
         if (s_view.state == BT_IDLE || s_view.state == BT_FAILED) delay = portMAX_DELAY;
         if (xQueueReceive(s_events, &event, delay)) {
@@ -617,7 +692,8 @@ static void worker(void *arg)
         } else if (s_view.state == BT_STREAMING && !bt_encoder_pump()) {
             if (bt_encoder_stalled() || (s_codec.type == ESP_A2D_MCT_M24 && !s_recoveries)) recover_stream(true);
             else audio_failure();
-        } else if (s_view.state == BT_CONNECTED && now >= s_retry) {
+        } else if (s_view.state == BT_CONNECTED && s_jack_clear &&
+                   !s_jack_suspending && now >= s_retry) {
             s_retry = now + 700000;
             if (s_recovering && s_audio_error) continue;
             if (now - s_since > 10000000) {
@@ -643,7 +719,7 @@ static bool ensure_worker(void)
     if (!s_events) {
         s_events = xQueueCreate(16, sizeof(event_t));
         if (!s_events) return false;
-        if (xTaskCreatePinnedToCore(worker, "bt_music", 8192, NULL, 9, NULL, 1) != pdPASS) {
+        if (xTaskCreatePinnedToCore(worker, "bt_music", 7168, NULL, 9, NULL, 0) != pdPASS) {
             vQueueDelete(s_events);
             s_events = NULL;
             return false;

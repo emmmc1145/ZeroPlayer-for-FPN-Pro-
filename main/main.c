@@ -22,6 +22,7 @@
 #include "core/hardware/board_clock.h"
 #include "core/hardware/sd_card.h"
 #include "core/hardware/usb_disk.h"
+#include "core/hardware/usb_audio.h"
 #include "core/network/online_login.h"
 #include "core/hardware/touch.h"
 #include "core/music/cover_art.h"
@@ -39,6 +40,7 @@
 #include "nvs_flash.h"
 #include "core/network/bt_music.h"
 #include "core/network/wireless_mode.h"
+#include "app_settings.h"
 #include "core/network/wifi_mgr.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -483,29 +485,42 @@ static uint8_t load_brightness(void)
     return value;
 }
 
+static bool volume_ready;
+
+esp_err_t app_settings_save_locked(void)
+{
+    esp_err_t result = volume_ready ? volume_control_save() : ESP_OK;
+    if (boot_mode_get() == BOOT_PLAYER) {
+        bool eq = local_eq_save();
+        bool reader = reader_ui_save_progress();
+        esp_err_t wifi = wifi_mgr_flush_verified();
+        if (result == ESP_OK) result = wifi;
+        if (result == ESP_OK && (!eq || !reader)) result = ESP_FAIL;
+    }
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("ui", NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, "brightness", display_get_brightness());
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    return result == ESP_OK ? err : result;
+}
+
 static void save_settings(void)
 {
     if (!lvgl_port_lock(1000)) return;
-    esp_err_t volume = volume_control_save();
-    bool eq = local_eq_save();
-    bool reader = reader_ui_save_progress();
-    uint8_t brightness = display_get_brightness();
+    esp_err_t err = app_settings_save_locked();
     lvgl_port_unlock();
-    nvs_handle_t handle;
-    esp_err_t result = nvs_open("ui", NVS_READWRITE, &handle);
-    if (result == ESP_OK) {
-        result = nvs_set_u8(handle, "brightness", brightness);
-        if (result == ESP_OK) result = nvs_commit(handle);
-        nvs_close(handle);
-    }
-    if (volume != ESP_OK || !eq || !reader || result != ESP_OK) ESP_LOGW(TAG, "部分设置保存失败");
+    if (err != ESP_OK) ESP_LOGW(TAG, "Settings save failed: %s", esp_err_to_name(err));
 }
 
 static void on_key_event(key_event_t ev)
 {
     switch (ev) {
     case KEY_EVENT_SAVE_SETTINGS:
-        save_settings();
+        if (boot_mode_get() == BOOT_UAC) volume_control_save();
+        else save_settings();
         break;
     case KEY_EVENT_VOL_UP:
         /* 音量设置页在前台时按键归它（调选中的那一行），否则才是全局音量 */
@@ -578,8 +593,9 @@ void app_main(void)
     /* 1. 屏：初始化完成后背光亮度是 0（初始化命令表里 0x51=0），先别亮 */
     /* 传输完成回调由 esp_lvgl_adapter 注册到 panel_io，display 层不再挂 flush 回调 */
     usb_disk_load();
-    ESP_LOGI(TAG, "boot mode: %s", usb_disk_selected() ? "USB" : "player");
-    if (!usb_disk_selected()) wireless_mode_load();
+    boot_mode_t mode = boot_mode_get();
+    ESP_LOGI(TAG, "boot mode: %s", mode == BOOT_UAC ? "UAC" : mode == BOOT_DISK ? "USB" : "player");
+    if (mode == BOOT_PLAYER) wireless_mode_load();
     ESP_ERROR_CHECK(display_init(NULL, NULL));
     boot_stage_mark(BOOT_STAGE_DISPLAY);
 
@@ -588,8 +604,8 @@ void app_main(void)
     boot_stage_mark(BOOT_STAGE_LVGL);
 
     /* 3. 画首帧 → 同步刷满整屏 → 再点亮 */
-    if (lvgl_port_lock(1000)) {
-        if (usb_disk_selected()) menu_ui_usb_screen();
+    if (lvgl_port_lock(0)) {
+        if (mode != BOOT_PLAYER) menu_ui_usb_screen();
         else app_ui_create();
         lv_refr_now(NULL); /* 强制立刻刷新一次，确保点亮前整屏已经有内容 */
         ESP_ERROR_CHECK(display_set_brightness(load_brightness()));
@@ -621,6 +637,33 @@ void app_main(void)
         return;
     }
 
+    if (mode == BOOT_PLAYER) board_clock_init(touch_get_i2c_bus());
+
+    /* 9. 音频输出：先立 I2S1（32bit slot），再给 CS43131 上电配置。
+     *    顺序不能反：DAC 的上电时序要求 ASP 时钟已经存在。
+     *    两者都失败也只 WARN，界面照常工作。 */
+    boot_stage_mark(BOOT_STAGE_AUDIO);
+    i2s_chan_handle_t tx = NULL;
+    if (audio_out_init(&tx) == ESP_OK) {
+        audio_out_dac_init();
+        /* DAC 就绪之后才能写音量寄存器，所以音量初始化必须排在它后面 */
+        volume_ready = volume_control_init() == ESP_OK;
+        boot_stage_mark(BOOT_STAGE_AUDIO_READY);
+    } else {
+        ESP_LOGW(TAG, "I2S 初始化失败，跳过音频播放");
+    }
+
+    if (mode == BOOT_UAC) {
+        esp_err_t err = usb_audio_start();
+        ESP_LOGI(TAG, "USB Audio: %s", esp_err_to_name(err));
+        if (err != ESP_OK && lvgl_port_lock(0)) {
+            menu_ui_usb_error();
+            lvgl_port_unlock();
+        }
+        if (touch_get_i2c_bus()) keys_init(touch_get_i2c_bus(), on_key_event);
+        boot_stage_mark(BOOT_STAGE_DONE);
+        return;
+    }
     /* 5. SD 卡：挂载失败不影响开机，界面显示"未检测到"即可 */
     boot_stage_mark(BOOT_STAGE_SD_START);
     esp_err_t sd_ret = sd_card_init();
@@ -671,22 +714,6 @@ void app_main(void)
         }
     } else {
         ESP_LOGW(TAG, "SD 卡未挂载，跳过 FreeType 字体加载");
-    }
-
-    board_clock_init(touch_get_i2c_bus());
-
-    /* 9. 音频输出：先立 I2S1（32bit slot），再给 CS43131 上电配置。
-     *    顺序不能反：DAC 的上电时序要求 ASP 时钟已经存在。
-     *    两者都失败也只 WARN，界面照常工作。 */
-    boot_stage_mark(BOOT_STAGE_AUDIO);
-    i2s_chan_handle_t tx = NULL;
-    if (audio_out_init(&tx) == ESP_OK) {
-        audio_out_dac_init();
-        /* DAC 就绪之后才能写音量寄存器，所以音量初始化必须排在它后面 */
-        volume_control_init();
-        boot_stage_mark(BOOT_STAGE_AUDIO_READY);
-    } else {
-        ESP_LOGW(TAG, "I2S 初始化失败，跳过音频播放");
     }
 
     if (tx != NULL) {

@@ -41,6 +41,7 @@ bool wifi_mgr_has_credentials(void);
 bool wifi_mgr_get_ssid(char *buf, size_t buf_len);
 esp_err_t wifi_mgr_join(const char *ssid, const char *password);
 bool wifi_mgr_save_failed(void);
+esp_err_t wifi_mgr_flush_verified(void);
 esp_err_t wifi_mgr_connect(void);
 esp_err_t wifi_mgr_scan(void);
 bool wifi_mgr_busy(void);

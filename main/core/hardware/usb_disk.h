@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include "esp_err.h"
+typedef enum { BOOT_PLAYER, BOOT_DISK, BOOT_UAC, BOOT_MODE_COUNT } boot_mode_t;
+boot_mode_t boot_mode_get(void);
 void usb_disk_load(void);
 bool usb_disk_selected(void);
 esp_err_t usb_disk_start(void);

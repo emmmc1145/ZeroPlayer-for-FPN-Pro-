@@ -41,6 +41,9 @@ extern "C" {
  */
 esp_err_t cs43131_init(void);
 
+/* ESP_ERR_INVALID_STATE means the detector has no stable reading yet. */
+esp_err_t cs43131_headphone_present(bool *present);
+
 /**
  * @brief 设置 ASP 采样率（仅写 0x01000B，不切换 MCLK）
  *

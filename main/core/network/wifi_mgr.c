@@ -70,9 +70,9 @@ static void load_saved(void)
     nvs_close(handle);
 }
 
-static esp_err_t save_verified(void)
+static esp_err_t save_verified(bool force)
 {
-    if (!memcmp(&saved, &candidate, sizeof(saved))) return ESP_OK;
+    if (!force && !memcmp(&saved, &candidate, sizeof(saved))) return ESP_OK;
     nvs_handle_t handle;
     esp_err_t err = nvs_open("wifi", NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
@@ -85,6 +85,21 @@ static esp_err_t save_verified(void)
         nvs_commit(handle);
     }
     nvs_close(handle);
+    return err;
+}
+
+esp_err_t wifi_mgr_flush_verified(void)
+{
+    // The IP event can arrive just before the LVGL network timer runs.
+    if (!connected) {
+        if (!got_ip || !connecting || switching) return ESP_OK;
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || strcmp((char *)ap.ssid, candidate.ssid))
+            return ESP_OK;
+    }
+    if (!candidate.ssid[0]) return ESP_OK;
+    esp_err_t err = save_verified(true);
+    save_failed = err != ESP_OK;
     return err;
 }
 
@@ -187,7 +202,7 @@ static void network_tick(lv_timer_t *timer)
     if (atomic_exchange(&got_ip, false) && connecting && !switching) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && !strcmp((char *)ap.ssid, candidate.ssid)) {
-            save_failed = save_verified() != ESP_OK;
+            save_failed = save_verified(false) != ESP_OK;
             if (!clock_started) {
                 esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("ntp.tencent.com");
                 config.sync_cb = network_time_synced;

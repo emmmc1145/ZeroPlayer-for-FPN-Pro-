@@ -7,6 +7,7 @@
 #include "ui/menu_ui.h"
 #include "ui/bt_ui.h"
 #include "core/network/wireless_mode.h"
+#include "app_settings.h"
 
 #include <string.h>
 
@@ -17,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "core/hardware/usb_disk.h"
+#include "core/hardware/usb_audio.h"
 #include "esp_log.h"
 #include "lvgl.h"
 #include "ui/font_menu_30.h"
@@ -164,7 +166,14 @@ static void restart_mode(void *arg)
     // Run outside LVGL and the touch IRQ task, with an internal stack for NVS.
     uint8_t choice = (uintptr_t)arg;
     nvs_handle_t handle;
-    esp_err_t result = nvs_open("ui", NVS_READWRITE, &handle);
+    esp_err_t result = ESP_ERR_TIMEOUT;
+    if (lvgl_port_lock(1000)) {
+        result = app_settings_save_locked();
+        if (result == ESP_OK && boot_mode_get() == BOOT_PLAYER)
+            result = wireless_mode_save(wireless_mode_get());
+        lvgl_port_unlock();
+    }
+    if (result == ESP_OK) result = nvs_open("ui", NVS_READWRITE, &handle);
     if (result == ESP_OK) {
         result = nvs_set_u8(handle, "boot_mode", (uint8_t)choice);
         if (result == ESP_OK) result = nvs_commit(handle);
@@ -180,7 +189,7 @@ static void restart_mode(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "switch mode %u -> %u, restarting", usb_disk_selected(), choice);
+    ESP_LOGI(TAG, "switch mode %u -> %u, restarting", boot_mode_get(), choice);
     if (usb_disk_selected()) usb_disk_prepare_exit();
     vTaskDelay(pdMS_TO_TICKS(120));
     esp_restart();
@@ -190,7 +199,7 @@ static void mode_clicked(lv_event_t *event)
 {
     if (restarting || lvgl_port_touch_moved()) return;
     uintptr_t choice = (uintptr_t)lv_event_get_user_data(event);
-    if (choice >= 2 || choice == usb_disk_selected()) {
+    if (choice >= BOOT_MODE_COUNT || choice == boot_mode_get()) {
         close_modes();
         return;
     }
@@ -206,14 +215,14 @@ static void mode_clicked(lv_event_t *event)
 static void modes_clicked(lv_event_t *event)
 {
     if ((event && lvgl_port_touch_moved()) || s_modes) return;
-    unsigned selected = usb_disk_selected();
+    unsigned selected = boot_mode_get();
     s_modes = lv_obj_create(lv_scr_act());
     lv_obj_remove_style_all(s_modes);
     lv_obj_set_size(s_modes, SCR_W, SCR_H);
     lv_obj_set_scrollable(s_modes, false);
     lv_obj_set_style_bg_color(s_modes, lv_color_hex(COLOR_BG), 0);
     lv_obj_set_style_bg_opa(s_modes, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_font(s_modes, usb_disk_selected() ? &font_menu_30 : menu_font(), 0);
+    lv_obj_set_style_text_font(s_modes, selected != BOOT_PLAYER ? &font_menu_30 : menu_font(), 0);
     lv_obj_set_style_text_color(s_modes, lv_color_hex(COLOR_TEXT), 0);
     lv_obj_t *title = lv_label_create(s_modes);
     mode_title = title;
@@ -226,37 +235,38 @@ static void modes_clicked(lv_event_t *event)
     lv_obj_set_clickable(back, true);
     lv_obj_set_ext_click_area(back, 18);
     lv_obj_align(back, LV_ALIGN_TOP_LEFT, 24, 22);
-    lv_obj_add_event_cb(back, mode_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)START_COUNT);
-    const char *names[] = {"播放器", "USB 传输", "预留", "预留"};
+    lv_obj_add_event_cb(back, mode_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)BOOT_MODE_COUNT);
+    const char *names[] = {"播放器", "USB", "UAC"};
+    const char *icons[] = {LV_SYMBOL_AUDIO, LV_SYMBOL_USB, LV_SYMBOL_VOLUME_MAX};
     for (uintptr_t i = 0; i < 4; ++i) {
         lv_obj_t *cell = lv_obj_create(s_modes);
         lv_obj_remove_style_all(cell);
-        lv_obj_set_size(cell, 202, 172);
-        lv_obj_set_pos(cell, 22 + (i % 2) * 214, 76 + (i / 2) * 184);
+        lv_obj_set_size(cell, 202, 176);
+        lv_obj_set_pos(cell, 22 + (i % 2) * 214, 74 + (i / 2) * 188);
         lv_obj_set_scrollable(cell, false);
         lv_obj_set_style_radius(cell, CELL_RADIUS, 0);
         lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(cell, lv_color_hex(i == selected ? MUSIC_SELECTED :
-                                  i < 2 ? COLOR_CELL_ON : COLOR_CELL_BG), 0);
-        lv_obj_set_clickable(cell, i < 2);
+                                  i < BOOT_MODE_COUNT ? COLOR_CELL_ON : COLOR_CELL_BG), 0);
+        lv_obj_set_clickable(cell, i < BOOT_MODE_COUNT);
+        if (i >= BOOT_MODE_COUNT) continue;
         lv_obj_t *name = lv_label_create(cell);
         lv_obj_set_clickable(name, false);
         lv_label_set_text(name, names[i]);
-        lv_obj_set_style_text_color(name, lv_color_hex(i >= 2 ? COLOR_DIM :
-                                    i == selected ? COLOR_ACCENT : COLOR_TEXT), 0);
-        lv_obj_align(name, LV_ALIGN_CENTER, 0, i < 2 ? 32 : 0);
-        if (i >= 2) continue;
+        if (i) lv_obj_set_style_text_font(name, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(i == selected ? COLOR_ACCENT : COLOR_TEXT), 0);
+        lv_obj_align(name, LV_ALIGN_CENTER, 0, 28);
         lv_obj_t *icon = lv_label_create(cell);
         lv_obj_set_style_text_font(icon, &lv_font_montserrat_40, 0);
         lv_obj_set_clickable(icon, false);
-        lv_label_set_text(icon, i ? LV_SYMBOL_USB : LV_SYMBOL_AUDIO);
-        lv_obj_align(icon, LV_ALIGN_CENTER, 0, -28);
+        lv_label_set_text(icon, icons[i]);
+        lv_obj_align(icon, LV_ALIGN_CENTER, 0, -24);
         lv_obj_set_style_bg_color(cell, lv_color_hex(MUSIC_PRESSED), LV_STATE_PRESSED);
         lv_obj_add_event_cb(cell, mode_clicked, LV_EVENT_CLICKED, (void *)i);
     }
 }
 
-static lv_obj_t *speed;
+static lv_obj_t *speed, *cable_hint;
 static uint32_t last_tick;
 static bool usb_error;
 
@@ -269,6 +279,12 @@ static void usb_swipe(lv_dir_t dir)
 static void update_rate(lv_timer_t *timer)
 {
     if (usb_error) return;
+    if (boot_mode_get() == BOOT_UAC) {
+        if (usb_audio_attached() || usb_audio_streaming()) lv_obj_add_flag(cable_hint, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(cable_hint, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(speed, usb_audio_status());
+        return;
+    }
     uint32_t elapsed = lv_tick_elaps(last_tick);
     if (!elapsed) return;
     last_tick = lv_tick_get();
@@ -285,7 +301,25 @@ void menu_ui_usb_screen(void)
     speed = lv_label_create(screen);
     lv_obj_set_style_text_font(speed, &lv_font_montserrat_40, 0);
     lv_obj_set_style_text_color(speed, lv_color_hex(COLOR_ACCENT), 0);
-    lv_label_set_text(speed, "0.00 MB/s");
+    if (boot_mode_get() == BOOT_UAC) {
+        lv_label_set_text(speed, "Connect USB");
+        lv_obj_t *format = lv_label_create(screen);
+        lv_obj_set_style_text_font(format, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(format, lv_color_hex(COLOR_TEXT), 0);
+        lv_label_set_text_fmt(format, "UAC 2.0   /   24 bit   /   %s kHz",
+                              usb_audio_rate() == 88200 ? "88.2" : usb_audio_rate() == 96000 ? "96" : "48");
+        lv_obj_align(format, LV_ALIGN_CENTER, 0, -66);
+        cable_hint = lv_label_create(screen);
+        lv_obj_set_style_text_font(cable_hint, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(cable_hint, lv_color_hex(COLOR_TEXT), 0);
+        lv_label_set_text(cable_hint, "Not detected? Flip the USB-C plug");
+        lv_obj_align(cable_hint, LV_ALIGN_CENTER, 0, 64);
+        lv_obj_t *hint = lv_label_create(screen);
+        lv_obj_set_style_text_font(hint, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(hint, lv_color_hex(COLOR_TEXT), 0);
+        lv_label_set_text(hint, LV_SYMBOL_UP "  Swipe up for boot modes");
+        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -36);
+    } else lv_label_set_text(speed, "0.00 MB/s");
     lv_obj_center(speed);
     last_tick = lv_tick_get();
     lv_timer_create(update_rate, 500, NULL);
@@ -295,7 +329,7 @@ void menu_ui_usb_screen(void)
 void menu_ui_usb_error(void)
 {
     usb_error = true;
-    lv_label_set_text(speed, "USB / SD error");
+    lv_label_set_text(speed, boot_mode_get() == BOOT_UAC ? "UAC error" : "USB / SD error");
 }
 
 static void local_music_cb(lv_event_t *e)

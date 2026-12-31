@@ -113,7 +113,7 @@ static void lvgl_port_dispatch_swipe(void)
     ESP_LOGI(TAG, "手势：%s", (dir == LV_DIR_LEFT) ? "左滑" :
                               (dir == LV_DIR_RIGHT) ? "右滑" :
                               (dir == LV_DIR_TOP) ? "上滑" : "下滑");
-    if ((usb_disk_selected() || !quick_panel_swipe(dir)) && s_swipe_cb != NULL) {
+    if ((boot_mode_get() != BOOT_PLAYER || !quick_panel_swipe(dir)) && s_swipe_cb != NULL) {
         s_swipe_cb(dir);
     }
 }

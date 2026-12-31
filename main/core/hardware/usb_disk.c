@@ -13,11 +13,12 @@ static sdmmc_card_t card;
 static tinyusb_msc_storage_handle_t storage;
 static atomic_bool ejected, busy, leaving;
 static atomic_uint bytes;
-static bool enabled;
+static boot_mode_t selected;
+boot_mode_t boot_mode_get(void) { return selected; }
 
 bool usb_disk_selected(void)
 {
-    return enabled;
+    return selected == BOOT_DISK;
 }
 
 void usb_disk_load(void)
@@ -25,7 +26,8 @@ void usb_disk_load(void)
     nvs_handle_t h;
     uint8_t mode = 0;
     if (nvs_open("ui", NVS_READONLY, &h) == ESP_OK) {
-        enabled = nvs_get_u8(h, "boot_mode", &mode) == ESP_OK && mode == 1;
+        if (nvs_get_u8(h, "boot_mode", &mode) == ESP_OK && mode < BOOT_MODE_COUNT)
+            selected = (boot_mode_t)mode;
         nvs_close(h);
     }
 }
