@@ -343,7 +343,7 @@ lv_obj_t *virtual_list_create(lv_obj_t *parent, const virtual_list_cfg_t *cfg,
         lv_obj_set_style_text_font(icon, cfg->icon_font ? cfg->icon_font : font, 0);
         if (cfg->icon_width > 6) lv_obj_set_width(icon, cfg->icon_width - 6);
         lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_color(icon, lv_color_hex(0xF2F6FA), 0);
+        lv_obj_set_style_text_color(icon, lv_color_hex(UI_THEME(0xF2F6FA, MUSIC_WHITE)), 0);
         lv_obj_align(icon, LV_ALIGN_LEFT_MID, 0, 0);
         lv_obj_set_clickable(icon, false);
 
@@ -354,7 +354,7 @@ lv_obj_t *virtual_list_create(lv_obj_t *parent, const virtual_list_cfg_t *cfg,
         lv_obj_set_height(text, line_h);
         lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
         lv_obj_set_style_text_font(text, font, 0);
-        lv_obj_set_style_text_color(text, lv_color_hex(0xF2F6FA), 0);
+        lv_obj_set_style_text_color(text, lv_color_hex(UI_THEME(0xF2F6FA, MUSIC_WHITE)), 0);
         lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_anim_duration(text, cfg->marquee_ms, 0);
         lv_obj_align(text, LV_ALIGN_LEFT_MID, cfg->icon_width, 0);

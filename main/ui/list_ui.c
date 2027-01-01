@@ -40,7 +40,7 @@ static const char *TAG = "list_ui";
 #define ROW_H       64
 #define ROW_GAP     10
 #define ITEM_H      (ROW_H + ROW_GAP) /* 74：卡片 64 + 间隙 10 */
-#define ROW_RADIUS  14
+#define ROW_RADIUS  UI_THEME(14, 24)
 
 #define MARQUEE_DURATION_MS 14000 /* 滚一趟 14 秒：慢一点好读 */
 #define CONFIRM_TIP_MS      1500  /* "已加入 N 首"提示停留时间 */
@@ -48,7 +48,7 @@ static const char *TAG = "list_ui";
 #include "ui/music_palette.h"
 #define COLOR_BG        MUSIC_BG
 #define COLOR_ROW_BG    MUSIC_SURFACE
-#define COLOR_ACCENT    MUSIC_MINT
+#define COLOR_ACCENT    MUSIC_PRIMARY
 #define COLOR_TEXT      MUSIC_WHITE
 #define COLOR_DIM       MUSIC_MUTED
 #define COLOR_DIM_HINT  MUSIC_MUTED
@@ -475,7 +475,6 @@ static void ensure_screen(void)
     s_scr = lv_obj_create(NULL);
     lv_obj_remove_style_all(s_scr);
     lv_obj_set_size(s_scr, SCR_W, SCR_H);
-    lv_obj_set_style_bg_color(s_scr, lv_color_hex(COLOR_BG), 0);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(s_scr, false);
 
@@ -484,7 +483,6 @@ static void ensure_screen(void)
     s_back = lv_label_create(s_scr);
     lv_label_set_text(s_back, LV_SYMBOL_LEFT);
     lv_obj_set_style_text_font(s_back, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(s_back, lv_color_hex(COLOR_TEXT), 0);
     lv_obj_align(s_back, LV_ALIGN_TOP_LEFT, 18, 16);
     lv_obj_set_clickable(s_back, true);
     lv_obj_set_ext_click_area(s_back, 20);
@@ -494,14 +492,11 @@ static void ensure_screen(void)
     s_head_title = lv_label_create(s_scr);
     lv_label_set_text(s_head_title, "本地音乐");
     lv_obj_set_style_text_font(s_head_title, font_ttf_get_heading() ? font_ttf_get_heading() : row_font(), 0);
-    lv_obj_set_style_text_color(s_head_title, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_align(s_head_title, LV_ALIGN_TOP_MID, 0, 14);
 
     /* 左上"取消" / 右上"全选"：只在多选模式显示 */
     make_head_label(&s_head_left, "取消", LV_ALIGN_TOP_LEFT, 18);
     make_head_label(&s_head_right, "全选", LV_ALIGN_TOP_RIGHT, -18);
-    lv_obj_set_style_text_color(s_head_left, lv_color_hex(COLOR_DIM), 0);
-    lv_obj_set_style_text_color(s_head_right, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_set_clickable(s_head_left, true);
     lv_obj_set_clickable(s_head_right, true);
     lv_obj_set_ext_click_area(s_head_left, 16);
@@ -518,7 +513,6 @@ static void ensure_screen(void)
     lv_obj_set_ext_click_area(s_seek, 12);
     lv_obj_set_scrollable(s_seek, false);
     lv_obj_add_flag(s_seek, LV_OBJ_FLAG_PRESS_LOCK);
-    lv_obj_set_style_bg_color(s_seek, lv_color_hex(COLOR_ROW_BG), 0);
     lv_obj_set_style_bg_opa(s_seek, LV_OPA_COVER, 0);
     lv_obj_add_event_cb(s_seek, seek_touch, LV_EVENT_ALL, NULL);
     s_thumb = lv_obj_create(s_seek);
@@ -526,7 +520,6 @@ static void ensure_screen(void)
     lv_obj_set_size(s_thumb, 5, SEEK_HEIGHT);
     lv_obj_set_clickable(s_thumb, false);
     lv_obj_set_scrollable(s_thumb, false);
-    lv_obj_set_style_bg_color(s_thumb, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_set_style_bg_opa(s_thumb, LV_OPA_COVER, 0);
     lv_obj_set_hidden(s_seek, true);
 
@@ -534,7 +527,6 @@ static void ensure_screen(void)
     s_empty = lv_label_create(s_scr);
     lv_label_set_text(s_empty, "（这里没有歌）");
     lv_obj_set_style_text_font(s_empty, row_font(), 0);
-    lv_obj_set_style_text_color(s_empty, lv_color_hex(COLOR_DIM_HINT), 0);
     lv_obj_align(s_empty, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_hidden(s_empty, true);
 
@@ -543,7 +535,6 @@ static void ensure_screen(void)
     lv_obj_remove_style_all(s_confirm);
     lv_obj_set_size(s_confirm, SCR_W, BOTTOM_H);
     lv_obj_align(s_confirm, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(s_confirm, lv_color_hex(COLOR_BAR_BG), 0);
     lv_obj_set_style_bg_opa(s_confirm, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_confirm, 0, 0);
     lv_obj_set_scrollable(s_confirm, false);
@@ -552,7 +543,6 @@ static void ensure_screen(void)
     lv_obj_t *ct = lv_label_create(s_confirm);
     lv_label_set_text(ct, "确定加入播放列表");
     lv_obj_set_style_text_font(ct, font_ttf_get_heading() ? font_ttf_get_heading() : row_font(), 0);
-    lv_obj_set_style_text_color(ct, lv_color_hex(COLOR_ACCENT), 0);
     lv_obj_center(ct);
     lv_obj_set_hidden(s_confirm, true);
 
@@ -640,8 +630,8 @@ static void bind_row(virtual_list_cell_t *cell, uint32_t index,
     /* 每次复用行槽都重设标记，避免旧的播放符号跟着滚动。 */
     const bool accent = it->kind == IT_TRACK && it->idx == music_player_current();
     const bool folder = it->kind == IT_DIR || it->kind == IT_ROOT;
-    lv_obj_set_style_text_color(cell->icon, lv_color_hex(accent ? MUSIC_MINT :
-                                folder ? MUSIC_SKY : MUSIC_MUTED), 0);
+    lv_obj_set_style_text_color(cell->icon, lv_color_hex(accent ? MUSIC_PRIMARY :
+                                folder ? MUSIC_SECONDARY : MUSIC_MUTED), 0);
     if (it->kind == IT_TRACK && !it->number[0]) {
         uint16_t number = (uint16_t)(index + (s_items[0].kind == IT_BACK ? 0 : 1));
         snprintf(s_items[index].number, sizeof(it->number), "%02u", (unsigned)number);
@@ -912,6 +902,16 @@ bool list_ui_is_visible(void)
 static void show_common(bool queue, list_origin_t origin)
 {
     ensure_screen();
+    lv_obj_set_style_bg_color(s_scr, lv_color_hex(COLOR_BG), 0);
+    lv_obj_set_style_text_color(s_back, lv_color_hex(COLOR_TEXT), 0);
+    lv_obj_set_style_text_color(s_head_title, lv_color_hex(COLOR_ACCENT), 0);
+    lv_obj_set_style_text_color(s_head_left, lv_color_hex(COLOR_DIM), 0);
+    lv_obj_set_style_text_color(s_head_right, lv_color_hex(COLOR_ACCENT), 0);
+    lv_obj_set_style_bg_color(s_seek, lv_color_hex(COLOR_ROW_BG), 0);
+    lv_obj_set_style_bg_color(s_thumb, lv_color_hex(COLOR_ACCENT), 0);
+    lv_obj_set_style_text_color(s_empty, lv_color_hex(COLOR_DIM_HINT), 0);
+    lv_obj_set_style_bg_color(s_confirm, lv_color_hex(COLOR_BAR_BG), 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(s_confirm, 0), lv_color_hex(COLOR_ACCENT), 0);
     s_queue_mode = queue;
     s_origin = origin;
     s_select_mode = false;

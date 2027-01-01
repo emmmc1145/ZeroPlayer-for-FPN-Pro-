@@ -24,6 +24,8 @@ typedef void (*player_ui_action_cb_t)(player_ui_action_t act);
 
 /** 创建并切到播放器界面（会自动清掉旧界面的元素） */
 void player_ui_show(void);
+void player_ui_apply_theme(void);
+void player_ui_apply_layout(void);
 
 /** 注册操作回调（可为 NULL，此时按钮只切换图标、不产生实际动作） */
 void player_ui_dispatch_action(player_ui_action_t action);

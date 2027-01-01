@@ -5,7 +5,10 @@
  * 图标用 LVGL 内置符号字体（montserrat_32）。
  */
 #include "ui/menu_ui.h"
+#include "core/music/volume_control.h"
+#include "ui/spectrum_ui.h"
 #include "ui/bt_ui.h"
+#include "ui/bt_receiver_ui.h"
 #include "core/network/wireless_mode.h"
 #include "app_settings.h"
 
@@ -42,7 +45,7 @@ static const char *TAG = "menu_ui";
 #define CELL_GAP     10
 #define GRID_X       ((SCR_W - (GRID_COLS * CELL_W + (GRID_COLS - 1) * CELL_GAP)) / 2)   /* = 22 */
 #define GRID_Y       (HEAD_H + 4)             /* = 60，三行铺到 452，底部留 8 */
-#define CELL_RADIUS  18
+#define CELL_RADIUS  UI_THEME(18, 28)
 
 /* ---- 配色（与列表页一致） ---- */
 #include "ui/music_palette.h"
@@ -51,7 +54,7 @@ static const char *TAG = "menu_ui";
 #define COLOR_CELL_ON  MUSIC_SURFACE
 #define COLOR_TEXT     MUSIC_WHITE
 #define COLOR_DIM      MUSIC_DIM
-#define COLOR_ACCENT   MUSIC_MINT
+#define COLOR_ACCENT   MUSIC_PRIMARY
 
 static lv_obj_t *s_scr;
 static lv_obj_t *s_tip;            /* 底部提示条（占位功能的"待接入"回显） */
@@ -124,7 +127,7 @@ static void show_tip(const char *text)
     lv_label_set_text(s_tip, text);
     lv_obj_set_style_text_font(s_tip, menu_font(), 0);
     lv_obj_set_style_text_color(s_tip, lv_color_hex(COLOR_ACCENT), 0);
-    lv_obj_set_style_bg_color(s_tip, lv_color_hex(0x1A1F27), 0);
+    lv_obj_set_style_bg_color(s_tip, lv_color_hex(UI_THEME(0x1A1F27, MUSIC_SURFACE)), 0);
     lv_obj_set_style_bg_opa(s_tip, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_tip, 14, 0);
     lv_obj_set_style_pad_hor(s_tip, 18, 0);
@@ -236,9 +239,9 @@ static void modes_clicked(lv_event_t *event)
     lv_obj_set_ext_click_area(back, 18);
     lv_obj_align(back, LV_ALIGN_TOP_LEFT, 24, 22);
     lv_obj_add_event_cb(back, mode_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)BOOT_MODE_COUNT);
-    const char *names[] = {"播放器", "USB", "UAC"};
-    const char *icons[] = {LV_SYMBOL_AUDIO, LV_SYMBOL_USB, LV_SYMBOL_VOLUME_MAX};
-    for (uintptr_t i = 0; i < 4; ++i) {
+    const char *names[] = {"播放器", "USB", "UAC", "BT RX"};
+    const char *icons[] = {LV_SYMBOL_AUDIO, LV_SYMBOL_USB, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_BLUETOOTH};
+    for (uintptr_t i = 0; i < BOOT_MODE_COUNT; ++i) {
         lv_obj_t *cell = lv_obj_create(s_modes);
         lv_obj_remove_style_all(cell);
         lv_obj_set_size(cell, 202, 176);
@@ -246,7 +249,7 @@ static void modes_clicked(lv_event_t *event)
         lv_obj_set_scrollable(cell, false);
         lv_obj_set_style_radius(cell, CELL_RADIUS, 0);
         lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(cell, lv_color_hex(i == selected ? MUSIC_SELECTED :
+        lv_obj_set_style_bg_color(cell, lv_color_hex(i == selected ? UI_THEME(MUSIC_SELECTED, MUSIC_PRIMARY) :
                                   i < BOOT_MODE_COUNT ? COLOR_CELL_ON : COLOR_CELL_BG), 0);
         lv_obj_set_clickable(cell, i < BOOT_MODE_COUNT);
         if (i >= BOOT_MODE_COUNT) continue;
@@ -254,19 +257,20 @@ static void modes_clicked(lv_event_t *event)
         lv_obj_set_clickable(name, false);
         lv_label_set_text(name, names[i]);
         if (i) lv_obj_set_style_text_font(name, &lv_font_montserrat_24, 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(i == selected ? COLOR_ACCENT : COLOR_TEXT), 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(i == selected ? UI_THEME(COLOR_ACCENT, MUSIC_INK) : COLOR_TEXT), 0);
         lv_obj_align(name, LV_ALIGN_CENTER, 0, 28);
         lv_obj_t *icon = lv_label_create(cell);
         lv_obj_set_style_text_font(icon, &lv_font_montserrat_40, 0);
         lv_obj_set_clickable(icon, false);
+        lv_obj_set_style_text_color(icon, lv_color_hex(UI_THEME(COLOR_TEXT, i == selected ? MUSIC_INK : MUSIC_PRIMARY)), 0);
         lv_label_set_text(icon, icons[i]);
         lv_obj_align(icon, LV_ALIGN_CENTER, 0, -24);
-        lv_obj_set_style_bg_color(cell, lv_color_hex(MUSIC_PRESSED), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(cell, lv_color_hex(i == selected && music_theme_md3() ? MUSIC_ON_SELECTED : MUSIC_PRESSED), LV_STATE_PRESSED);
         lv_obj_add_event_cb(cell, mode_clicked, LV_EVENT_CLICKED, (void *)i);
     }
 }
 
-static lv_obj_t *speed, *cable_hint;
+static lv_obj_t *speed, *cable_hint, *uac_plot, *uac_volume, *uac_volume_icon;
 static uint32_t last_tick;
 static bool usb_error;
 
@@ -276,13 +280,84 @@ static void usb_swipe(lv_dir_t dir)
     else if (s_modes && (dir == LV_DIR_BOTTOM || dir == LV_DIR_RIGHT)) close_modes();
 }
 
+#define UAC_VOLUME_VISIBLE_MS 1500
+
+static void hide_uac_volume(void)
+{
+    lv_obj_add_flag(uac_volume, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(uac_volume_icon, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void update_uac_volume(lv_timer_t *timer)
+{
+    static unsigned seen_revision;
+    static uint32_t last_change;
+    unsigned revision = usb_audio_volume_revision();
+    if (revision != seen_revision) {
+        seen_revision = revision;
+        if (!usb_error && usb_audio_attached()) {
+            last_change = lv_tick_get();
+            lv_obj_remove_flag(uac_volume, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(uac_volume_icon, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (lv_obj_has_flag(uac_volume, LV_OBJ_FLAG_HIDDEN)) return;
+    if (usb_error || !usb_audio_attached() || lv_tick_elaps(last_change) >= UAC_VOLUME_VISIBLE_MS) {
+        hide_uac_volume();
+        return;
+    }
+
+    int position = usb_audio_volume_position();
+    if (position != lv_slider_get_value(uac_volume))
+        lv_slider_set_value(uac_volume, position, LV_ANIM_ON);
+    int reg = volume_control_usb_readback();
+    const char *icon = reg == -1 ? LV_SYMBOL_MUTE : reg < 0 ? LV_SYMBOL_WARNING :
+                       position < USB_AUDIO_VOLUME_STEPS / 2 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX;
+    if (strcmp(icon, lv_label_get_text(uac_volume_icon))) {
+        lv_label_set_text(uac_volume_icon, icon);
+        lv_color_t color = lv_color_hex(reg < 0 ? MUSIC_DIM : COLOR_ACCENT);
+        lv_obj_set_style_bg_color(uac_volume, color, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(uac_volume, color, LV_PART_KNOB);
+    }
+}
+
+static void create_uac_volume(lv_obj_t *screen)
+{
+    uac_volume_icon = lv_label_create(screen);
+    lv_obj_set_style_text_font(uac_volume_icon, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(uac_volume_icon, lv_color_hex(COLOR_TEXT), 0);
+    lv_label_set_text(uac_volume_icon, "");
+    lv_obj_align(uac_volume_icon, LV_ALIGN_TOP_LEFT, 84, 324);
+
+    uac_volume = lv_slider_create(screen);
+    lv_obj_remove_style_all(uac_volume);
+    lv_obj_set_clickable(uac_volume, false);
+    lv_obj_remove_flag(uac_volume, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_set_size(uac_volume, 253, 8);
+    lv_obj_align(uac_volume, LV_ALIGN_TOP_LEFT, 116, 331);
+    lv_obj_set_style_bg_color(uac_volume, lv_color_hex(MUSIC_LINE), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(uac_volume, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(uac_volume, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(uac_volume, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_radius(uac_volume, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(uac_volume, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(uac_volume, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(uac_volume, 5, LV_PART_KNOB);
+    lv_obj_set_style_anim_duration(uac_volume, 80, LV_PART_MAIN);
+    lv_slider_set_range(uac_volume, 0, USB_AUDIO_VOLUME_STEPS);
+    lv_slider_set_value(uac_volume, usb_audio_volume_position(), LV_ANIM_OFF);
+    hide_uac_volume();
+    lv_timer_create(update_uac_volume, 40, NULL);
+}
+
 static void update_rate(lv_timer_t *timer)
 {
     if (usb_error) return;
     if (boot_mode_get() == BOOT_UAC) {
         if (usb_audio_attached() || usb_audio_streaming()) lv_obj_add_flag(cable_hint, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_remove_flag(cable_hint, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(speed, usb_audio_status());
+        const char *status = usb_audio_status();
+        if (strcmp(status, lv_label_get_text(speed))) lv_label_set_text(speed, status);
         return;
     }
     uint32_t elapsed = lv_tick_elaps(last_tick);
@@ -298,29 +373,41 @@ void menu_ui_usb_screen(void)
     lv_obj_t *screen = lv_scr_act();
     lv_obj_set_style_bg_color(screen, lv_color_hex(COLOR_BG), 0);
     lv_obj_set_scrollable(screen, false);
+    if (boot_mode_get() == BOOT_BT_RECEIVER) {
+        bt_receiver_ui_create(screen);
+        lvgl_port_set_swipe_cb(usb_swipe);
+        return;
+    }
     speed = lv_label_create(screen);
     lv_obj_set_style_text_font(speed, &lv_font_montserrat_40, 0);
     lv_obj_set_style_text_color(speed, lv_color_hex(COLOR_ACCENT), 0);
     if (boot_mode_get() == BOOT_UAC) {
+        lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
         lv_label_set_text(speed, "Connect USB");
+        lv_obj_align(speed, LV_ALIGN_TOP_MID, 0, 54);
+        uac_plot = spectrum_ui_create(screen, 118);
+        if (!uac_plot) ESP_LOGW(TAG, "UAC spectrum unavailable");
         lv_obj_t *format = lv_label_create(screen);
         lv_obj_set_style_text_font(format, &lv_font_montserrat_24, 0);
         lv_obj_set_style_text_color(format, lv_color_hex(COLOR_TEXT), 0);
         lv_label_set_text_fmt(format, "UAC 2.0   /   24 bit   /   %s kHz",
                               usb_audio_rate() == 88200 ? "88.2" : usb_audio_rate() == 96000 ? "96" : "48");
-        lv_obj_align(format, LV_ALIGN_CENTER, 0, -66);
+        lv_obj_align(format, LV_ALIGN_TOP_MID, 0, 18);
+        create_uac_volume(screen);
         cable_hint = lv_label_create(screen);
         lv_obj_set_style_text_font(cable_hint, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(cable_hint, lv_color_hex(COLOR_TEXT), 0);
         lv_label_set_text(cable_hint, "Not detected? Flip the USB-C plug");
-        lv_obj_align(cable_hint, LV_ALIGN_CENTER, 0, 64);
+        lv_obj_align(cable_hint, LV_ALIGN_TOP_MID, 0, 348);
         lv_obj_t *hint = lv_label_create(screen);
         lv_obj_set_style_text_font(hint, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(hint, lv_color_hex(COLOR_TEXT), 0);
         lv_label_set_text(hint, LV_SYMBOL_UP "  Swipe up for boot modes");
         lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -36);
-    } else lv_label_set_text(speed, "0.00 MB/s");
-    lv_obj_center(speed);
+    } else {
+        lv_label_set_text(speed, "0.00 MB/s");
+        lv_obj_center(speed);
+    }
     last_tick = lv_tick_get();
     lv_timer_create(update_rate, 500, NULL);
     lvgl_port_set_swipe_cb(usb_swipe);
@@ -328,7 +415,15 @@ void menu_ui_usb_screen(void)
 
 void menu_ui_usb_error(void)
 {
+    if (boot_mode_get() == BOOT_BT_RECEIVER) {
+        bt_receiver_ui_error();
+        return;
+    }
     usb_error = true;
+    if (uac_plot) {
+        lv_obj_delete(uac_plot);
+        uac_plot = NULL;
+    }
     lv_label_set_text(speed, boot_mode_get() == BOOT_UAC ? "UAC error" : "USB / SD error");
 }
 
@@ -409,22 +504,38 @@ static lv_obj_t *make_cell(int col, int row, const char *symbol, const char *tex
     lv_obj_set_style_bg_color(cell, lv_color_hex(enabled ? COLOR_CELL_ON : COLOR_CELL_BG), 0);
     lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(cell, CELL_RADIUS, 0);
-    lv_obj_set_style_border_width(cell, enabled ? 1 : 0, 0);
-    lv_obj_set_style_border_color(cell, lv_color_hex(MUSIC_LINE), 0);
+    if (!music_theme_md3()) {
+        lv_obj_set_style_border_width(cell, enabled ? 1 : 0, 0);
+        lv_obj_set_style_border_color(cell, lv_color_hex(MUSIC_LINE), 0);
+        lv_obj_set_style_border_opa(cell, LV_OPA_COVER, 0);
+    }
     if (enabled) {
         lv_obj_set_style_bg_color(cell, lv_color_hex(MUSIC_PRESSED), LV_STATE_PRESSED);
     }
-    lv_obj_set_style_border_opa(cell, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(cell, false);
     lv_obj_set_clickable(cell, enabled);
 
     lv_obj_t *icon = lv_label_create(cell);
     lv_label_set_text(icon, symbol);
     lv_obj_set_style_text_font(icon, &lv_font_montserrat_32, 0); /* 内置符号字体 */
-    const uint32_t tint = row == 0 ? (col == 0 ? MUSIC_SKY : col == 1 ? MUSIC_MINT : MUSIC_LILAC)
-                                   : MUSIC_MUTED;
-    lv_obj_set_style_text_color(icon, lv_color_hex(enabled ? tint : COLOR_DIM), 0);
-    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 18);
+    if (music_theme_md3()) {
+        const uint32_t tint[] = {MUSIC_ON_SELECTED, MUSIC_TERTIARY, MUSIC_SECONDARY};
+        const uint32_t fill[] = {MUSIC_SELECTED, MUSIC_TERTIARY_BG, MUSIC_SECONDARY_BG};
+        lv_obj_set_style_text_color(icon, lv_color_hex(enabled ? tint[col] : MUSIC_DIM), 0);
+        if (enabled) {
+            lv_obj_set_style_bg_color(icon, lv_color_hex(fill[col]), 0);
+            lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
+        }
+        lv_obj_set_style_pad_hor(icon, 19, 0);
+        lv_obj_set_style_pad_ver(icon, 6, 0);
+        lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 13);
+    } else {
+        const uint32_t tint = row == 0 ? (col == 0 ? MUSIC_SKY : col == 1 ? MUSIC_MINT : MUSIC_LILAC)
+                                       : MUSIC_MUTED;
+        lv_obj_set_style_text_color(icon, lv_color_hex(enabled ? tint : COLOR_DIM), 0);
+        lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 18);
+    }
 
     lv_obj_t *label = lv_label_create(cell);
     lv_label_set_text(label, text);

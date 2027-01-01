@@ -272,7 +272,12 @@ esp_err_t esp_lv_adapter_te_sync_wait_for_vsync(esp_lv_adapter_te_sync_context_t
     }
 
     while (true) {
-        if (xSemaphoreTake(ctx->te_vsync_sem, portMAX_DELAY) != pdTRUE) {
+        if (xSemaphoreTake(ctx->te_vsync_sem, pdMS_TO_TICKS(50)) != pdTRUE) {
+            static bool warned;
+            if (!warned) {
+                warned = true;
+                ESP_LOGW(TAG, "TE wait timed out after 50 ms; continuing without TE sync");
+            }
             return ESP_ERR_TIMEOUT;
         }
 

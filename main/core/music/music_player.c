@@ -134,6 +134,8 @@ static bool s_fallback_requested;     /* 本曲已经请求过兜底，避免反
    读 ID3、解封面）全部在这个独立任务里做，界面线程永远不被拖住。 */
 typedef enum {
     MUSIC_CMD_PLAY_PAUSE = 0,
+    MUSIC_CMD_REMOTE_PLAY,
+    MUSIC_CMD_REMOTE_PAUSE,
     MUSIC_CMD_STOP,
     MUSIC_CMD_SEEK,
     MUSIC_CMD_PREV,
@@ -1024,6 +1026,12 @@ static void ui_timer_cb(lv_timer_t *t)
 }
 
 /** 界面按钮回调（LVGL 上下文，持锁）：只投递命令，立刻返回 */
+void music_player_remote_key(bool play, int skip)
+{
+    post_cmd(skip > 0 ? MUSIC_CMD_NEXT : skip < 0 ? MUSIC_CMD_PREV :
+             play ? MUSIC_CMD_REMOTE_PLAY : MUSIC_CMD_REMOTE_PAUSE);
+}
+
 static void ui_action_cb(player_ui_action_t act)
 {
     switch (act) {
@@ -1106,6 +1114,12 @@ static void music_cmd_task(void *arg)
             break;
         case MUSIC_CMD_PLAY_PAUSE:
             music_player_toggle_pause();
+            break;
+        case MUSIC_CMD_REMOTE_PLAY:
+            if (!music_player_is_playing()) music_player_toggle_pause();
+            break;
+        case MUSIC_CMD_REMOTE_PAUSE:
+            if (music_player_is_playing()) music_player_toggle_pause();
             break;
         case MUSIC_CMD_PREV:
             music_player_prev();
@@ -1205,12 +1219,15 @@ esp_err_t music_player_write_playlist(const char *file_path)
     return write_paths(file_path, NULL, s_count);
 }
 
+void music_player_prepare_library(void)
+{
+    scan_library();
+}
+
 esp_err_t music_player_init(void)
 {
     local_eq_init();
     s_fail_streak = 0;   /* 重新扫过一遍，失败计数从头开始 */
-
-    scan_library();
 
     player_ui_set_action_cb(ui_action_cb);
 

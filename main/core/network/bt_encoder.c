@@ -1,6 +1,7 @@
 #include "core/network/bt_encoder.h"
 #include "core/network/bt_music.h"
 #include "core/music/local_eq.h"
+#include "core/music/spectrum.h"
 #include "core/music/volume_control.h"
 #include "esp_aac_enc.h"
 #include "esp_sbc_enc.h"
@@ -58,6 +59,7 @@ static void enqueue_pcm(const int16_t *block, size_t bytes)
 
 bool bt_music_local_pcm(int32_t *samples, size_t frames, uint32_t rate, uint8_t channels)
 {
+    spectrum_feed(samples, frames, rate, channels);
     local_eq_process(samples, frames, rate, channels);
     return bt_music_pcm(samples, frames, rate, channels);
 }

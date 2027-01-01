@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -22,6 +23,11 @@ extern "C" {
  * @return ESP_OK 成功
  */
 esp_err_t volume_control_init(void);
+// UAC attenuation is session-only. The saved local volume sets the ceiling.
+esp_err_t volume_control_usb_start(void);
+void volume_control_usb_set(unsigned half_db, bool mute);
+int volume_control_usb_readback(void); // half dB attenuation, -1 muted, -2 error
+
 
 /**
  * @brief 在当前音量上加减若干级，并把结果同步到 DAC 与侧边音量条。

@@ -1,3 +1,4 @@
+#include "ui/music_palette.h"
 #include "ui/quick_panel.h"
 #include "ui/bt_ui.h"
 
@@ -17,9 +18,9 @@
 #include "ui/settings_ui.h"
 #include "ui/wifi_ui.h"
 
-#define SURFACE 0x26282F
-#define WHITE 0xFAFBFF
-#define MUTED 0xBCC0CC
+#define SURFACE UI_THEME(0x26282F, MUSIC_SURFACE)
+#define WHITE UI_THEME(0xFAFBFF, MUSIC_WHITE)
+#define MUTED UI_THEME(0xBCC0CC, MUSIC_MUTED)
 
 typedef struct {
     lv_obj_t *slider;
@@ -140,14 +141,14 @@ static void level_changed(lv_event_t *event)
 
 static void make_bar(level_bar_t *bar, int left, int value)
 {
-    lv_obj_t *card = box(s_root, 76, 290, left, 116, 18, SURFACE);
+    lv_obj_t *card = box(s_root, 76, 290, left, 116, UI_THEME(18, 28), SURFACE);
     bar->percent = label(card, "", &lv_font_montserrat_20, WHITE);
     lv_obj_align(bar->percent, LV_ALIGN_TOP_MID, 0, 14);
     bar->slider = lv_slider_create(card);
     lv_obj_remove_style_all(bar->slider);
     lv_obj_set_size(bar->slider, 76, 242);
     lv_obj_align(bar->slider, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(bar->slider, lv_color_hex(WHITE), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar->slider, lv_color_hex(UI_THEME(WHITE, MUSIC_PRIMARY)), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(bar->slider, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_set_style_radius(bar->slider, 16, LV_PART_INDICATOR);
     lv_slider_set_range(bar->slider, bar == &s_light ? 1 : 0, 100);
@@ -167,8 +168,8 @@ static void action_clicked(lv_event_t *event)
 
 static void make_player(void)
 {
-    lv_obj_t *card = box(s_root, 244, 290, 20, 116, 20, SURFACE);
-    lv_obj_t *thumb = box(card, 94, 94, 16, 16, 12, 0x41434B);
+    lv_obj_t *card = box(s_root, 244, 290, 20, 116, UI_THEME(20, 32), SURFACE);
+    lv_obj_t *thumb = box(card, 94, 94, 16, 16, UI_THEME(12, 22), UI_THEME(0x41434B, MUSIC_HIGH));
     lv_obj_set_style_clip_corner(thumb, true, 0);
     s_note = label(thumb, LV_SYMBOL_AUDIO, &lv_font_montserrat_40, WHITE);
     lv_obj_center(s_note);
@@ -184,9 +185,9 @@ static void make_player(void)
     static const player_ui_action_t actions[] = {PLAYER_UI_ACT_PREV, PLAYER_UI_ACT_PLAY_PAUSE, PLAYER_UI_ACT_NEXT};
     for (int index = 0; index < 3; ++index) {
         bool center = index == 1;
-        lv_obj_t *button = box(card, 66, 66, 13 + 76 * index, 204, 33, center ? 0x99E4D5 : SURFACE);
+        lv_obj_t *button = box(card, 66, 66, 13 + 76 * index, 204, 33, center ? UI_THEME(0x99E4D5, MUSIC_PRIMARY) : UI_THEME(SURFACE, MUSIC_HIGH));
         lv_obj_t *symbol = label(button, index == 0 ? LV_SYMBOL_PREV : LV_SYMBOL_NEXT, &lv_font_montserrat_26,
-                                 center ? SURFACE : WHITE);
+                                 center ? UI_THEME(SURFACE, MUSIC_INK) : WHITE);
         lv_obj_center(symbol);
         if (center) s_play = symbol;
         press_feedback_attach(button);
@@ -245,7 +246,7 @@ static void settings_clicked(lv_event_t *event)
 
 static void show(void)
 {
-    s_root = box(lv_layer_top(), 460, 460, 0, 0, 0, 0x000000);
+    s_root = box(lv_layer_top(), 460, 460, 0, 0, 0, MUSIC_BG);
     s_time = label(s_root, "", &lv_font_montserrat_40, WHITE);
     lv_obj_set_pos(s_time, 25, 15);
     s_date = label(s_root, "", font_ttf_get(), WHITE);

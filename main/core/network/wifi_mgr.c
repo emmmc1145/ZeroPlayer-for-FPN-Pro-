@@ -127,6 +127,8 @@ static void event_handler(void *arg, esp_event_base_t base, int32_t id, void *da
         ip_event_got_ip_t *event = data;
         if (event->esp_netif == netif) got_ip = true;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        wifi_event_sta_scan_done_t *event = data;
+        ESP_LOGI(TAG, "scan done status=%u count=%u", (unsigned)event->status, (unsigned)event->number);
         scanning = false;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         connected = false;

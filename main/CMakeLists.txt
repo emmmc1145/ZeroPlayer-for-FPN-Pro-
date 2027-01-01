@@ -49,23 +49,27 @@ idf_component_register(
         "ui/app_ui.c"
         "ui/quick_panel.c"
         "ui/player_ui.c"
+        "ui/turntable.c"
         "ui/local_eq_ui.c"
         "ui/press_feedback.c"
         "ui/font_demo.c"
         "ui/volume_ui.c"
-        "ui/lyrics_ui.c" "ui/lyrics_bg.c" "ui/list_ui.c"
+        "core/music/spectrum.c" "ui/spectrum_ui.c" "ui/lyrics_ui.c" "ui/lyrics_bg.c" "ui/list_ui.c"
         "ui/menu_ui.c"
         "ui/reader_ui.c"
         "ui/menu_list_ui.c"
         "ui/settings_ui.c"
         "ui/clock_ui.c"
         "ui/settings_volume_ui.c"
+        "ui/music_palette.c"
         "ui/settings_display_ui.c"
                 "ui/scan_ui.c"
         "ui/font_menu_30.c"
         "core/network/wifi_mgr.c"
         "core/network/wireless_mode.c"
         "core/network/bt_music.c"
+        "core/network/bt_receiver.c"
+        "ui/bt_receiver_ui.c"
         "core/network/bt_encoder.c"
         "ui/bt_ui.c"
         "core/network/online_api.c"
@@ -74,6 +78,7 @@ idf_component_register(
         "ui/wifi_ui.c"
         "ui/login_ui.c"
         "ui/online_ui.c"
+    EMBED_FILES "ui/turntable.rgb565" "ui/tonearm.bin"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -110,7 +115,7 @@ idf_component_register(
 # LVGL 8.4 兼容层：业务代码里仍沿用 9.x 的命名，由 lvgl_compat.h 映射到 8.4 API。
 # 用 GCC 的 -include 强制包含，避免每个 .c 都手动加一行 include。
 target_compile_options(${COMPONENT_LIB} PRIVATE
-    "-include" "${CMAKE_CURRENT_LIST_DIR}/core/ui/lvgl_compat.h"
+    "$<$<COMPILE_LANGUAGE:C,CXX>:-include;${CMAKE_CURRENT_LIST_DIR}/core/ui/lvgl_compat.h>"
 )
 
 # Synchronous single-LUN access and host eject detection.

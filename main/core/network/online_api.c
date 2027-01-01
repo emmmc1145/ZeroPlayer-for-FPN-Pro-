@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -92,13 +93,40 @@ typedef struct {
     size_t cap;
     size_t len;
     bool overflow;
+    int read_timeout;
+    char *auth;
+    size_t auth_size;
 } http_body_t;
+
+// Keep only the login pair, never Set-Cookie attributes or analytics cookies.
+static bool extract_auth(const char *s, char *out, size_t cap)
+{
+    if (!out || !s) return false;
+    const char *p=s;
+    while ((p=strstr(p,"MUSIC_U="))) {
+        if (p==s || strchr(" ;,\\\"",p[-1])) {
+            size_t n=strcspn(p,";, \n\r\t\\\"");
+            if (n>8 && n<cap && strncmp(p+8,"deleted",7)) {
+                memcpy(out,p,n);
+                out[n]=0;
+                return true;
+            }
+        }
+        p+=8;
+    }
+    return false;
+}
 
 static esp_err_t http_event_cb(esp_http_client_event_t *evt)
 {
+    if (evt->event_id==HTTP_EVENT_ON_HEADER && evt->header_key &&
+        !strcasecmp(evt->header_key,"Set-Cookie")) {
+        http_body_t *b=evt->user_data;
+        if (b && b->auth) extract_auth(evt->header_value,b->auth,b->auth_size);
+    }
     if (evt->event_id == HTTP_EVENT_ON_CONNECTED) {
         ESP_LOGI(TAG, "HTTPS connected");
-        esp_http_client_set_timeout_ms(evt->client, 15000);
+        esp_http_client_set_timeout_ms(evt->client, ((http_body_t *)evt->user_data)->read_timeout);
         return ESP_OK;
     }
     http_body_t *body = (http_body_t *)evt->user_data;
@@ -125,9 +153,12 @@ static esp_err_t http_event_cb(esp_http_client_event_t *evt)
  * （一次握手 ≈ 7 秒，连续几个请求很划算），但实测第三个请求起连接已死，
  * 复用手柄会卡住甚至重启；稳定性优先，退回一次一连接。
  */
-static esp_err_t request_node(const char *route, const char *address, char **out_body)
+static esp_err_t request_node(const char *route, const char *address, char **out_body, char *auth, size_t size)
 {
-    http_body_t body = {0};
+    http_body_t body = {.auth=auth,.auth_size=size};
+    if (auth) auth[0]=0;
+    bool qr = strncmp(route,"/login/qr/",10)==0;
+    body.read_timeout = qr ? 30000 : 15000;
     body.cap = ONLINE_BODY_MAX;
     body.buf = psram_alloc(body.cap);
     if (body.buf == NULL) {
@@ -143,7 +174,7 @@ static esp_err_t request_node(const char *route, const char *address, char **out
         .transport_type = HTTP_TRANSPORT_OVER_SSL,
         .common_name = ONLINE_API_HOST,
         .method = HTTP_METHOD_GET,
-        .timeout_ms = ONLINE_REQ_TIMEOUT_MS,
+        .timeout_ms = qr ? 30000 : ONLINE_REQ_TIMEOUT_MS,
         .addr_type = HTTP_ADDR_TYPE_INET,
         .buffer_size = 4096,
         .buffer_size_tx = 4096,
@@ -219,7 +250,7 @@ static bool node_reachable(struct in_addr ip)
     return ready;
 }
 
-static esp_err_t http_get(const char *url, char **body)
+static esp_err_t http_get_auth(const char *url, char **body, char *auth, size_t size)
 {
     static atomic_uint preferred;
     const char *route = url + strlen(ONLINE_API_BASE);
@@ -267,9 +298,9 @@ static esp_err_t http_get(const char *url, char **body)
         if (!inet_ntop(AF_INET, &ip, address, sizeof(address))) continue;
         ESP_LOGI(TAG, "HTTPS node %u/%u %s", attempt + 1, attempts, address);
         tried = true;
-        err = request_node(route, address, body);
+        err = request_node(route, address, body, auth, size);
         if (err == ESP_OK) atomic_store(&preferred, ip.s_addr);
-        if (!retryable(err)) break;
+        if (!retryable(err) || !strncmp(route,"/login/qr/",10)) break;
         if (ip.s_addr == last) atomic_store(&preferred, 0);
     }
     return err;
@@ -278,6 +309,11 @@ static esp_err_t http_get(const char *url, char **body)
 /* ---------------------------------------------------------------- 极简 JSON */
 
 /** 跳过空白 */
+static esp_err_t http_get(const char *url, char **body)
+{
+    return http_get_auth(url,body,NULL,0);
+}
+
 static const char *skip_ws(const char *p)
 {
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
@@ -518,16 +554,44 @@ static int64_t json_int(const char *obj, const char *end, const char *key)
     return strtoll(v, NULL, 10);
 }
 
+void online_account_info(char *out, size_t len, bool fallback)
+{
+    char url[160], *json=NULL;
+    snprintf(url,sizeof(url),ONLINE_API_BASE "/%s?timestamp=%lld",fallback ? "login/status" : "user/account",(long long)time(NULL)*1000);
+    if (http_get(url,&json)!=ESP_OK) return;
+    const char *end=json+strlen(json);
+    const char *profile=find_key(json,end,"profile");
+    ESP_LOGI(TAG,"Account query %d: code=%d profile=%d",fallback,(int)json_int(json,end,"code"),profile && *profile=='{');
+    if (profile && *profile=='{') {
+        char nickname[96]={0};
+        json_str_own(profile,end,"nickname",nickname,sizeof(nickname));
+        long long id=json_int_own(profile,end,"userId");
+        if (id>0) snprintf(out,len,"%s\nUID %lld",nickname,id);
+        else strlcpy(out,nickname,len);
+    }
+    free(json);
+}
+
 int online_qr_request(const char *key, char *out, size_t len)
 {
     char url[320], *json = NULL;
     long long stamp = (long long)time(NULL)*1000 + esp_timer_get_time()/1000%1000;
     if (key) snprintf(url, sizeof(url), ONLINE_API_BASE "/login/qr/check?key=%s&timestamp=%lld", key, stamp);
     else snprintf(url, sizeof(url), ONLINE_API_BASE "/login/qr/key?timestamp=%lld", stamp);
-    if (http_get(url, &json) != ESP_OK) return -1;
+    if (http_get_auth(url, &json, key ? out : NULL, len) != ESP_OK) return -1;
     const char *end = json + strlen(json);
     int code = key ? (int)json_int_own(json,end,"code") : 801;
-    if ((!key || code == 803) && (!json_str(json,end,key ? "cookie" : "unikey",out,len) || !out[0] || strlen(out)>=len-1)) code = -1;
+    if (!key && (!json_str(json,end,"unikey",out,len) || !out[0] || strlen(out)>=len-1)) code=-1;
+    if (key && code==803) {
+        bool header=out[0]!=0;
+        const char *value=find_key(json,end,"cookie");
+        char *decoded=psram_alloc(strlen(json)+1);
+        if (decoded && value && parse_string(value,decoded,strlen(json)+1))
+            extract_auth(decoded,out,len);
+        free(decoded);
+        if (!out[0]) code=-4;
+        ESP_LOGI(TAG,"QR authorization: header=%d body_field=%d session=%d",header,value!=NULL,out[0]!=0);
+    }
     free(json);
     return code;
 }

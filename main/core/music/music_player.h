@@ -28,6 +28,8 @@ extern "C" {
  * @return ESP_OK 表示目录可访问（哪怕是空目录）
  */
 esp_err_t music_player_init(void);
+// Call once before creating the player UI, outside the LVGL lock.
+void music_player_prepare_library(void);
 
 /**
  * @brief 重新扫描曲库（设置 → 扫描音乐）
@@ -183,6 +185,7 @@ esp_err_t music_player_playlist_remove(const int *idx, int n);
 
 /** @brief 当前是否在播放（暂停时返回 false，用户主动停止也返回 false） */
 bool music_player_is_playing(void);
+void music_player_remote_key(bool play, int skip);
 
 /**
  * @brief 联网请求前调用：本来在播就暂停，避免 TLS 握手抢内部 RAM 把 SD 读搞崩

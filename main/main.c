@@ -1,19 +1,6 @@
-/**
- * @file main.c
- * @brief ESP32-S31 + LVGL 8.4.0 基础显示 + SD 卡示例
- *
- * 初始化顺序（不能颠倒）：
- *   1. display_init()   屏电源 → QSPI 总线 → 面板 → 显存偏移 → DISPON（此时亮度 0，全黑）
- *   2. lvgl_port_init() LVGL 初始化 + 绘制缓冲 + flush 回调 + 刷新任务
- *   3. 持锁画首帧 → lv_refr_now() 把整屏写完 → 最后才 display_set_brightness() 点亮
- *   4. sd_card_init()   SDMMC 4-bit 挂载 FATFS（放在首帧之后，
- *                       卡的识别/挂载要几百毫秒，不能挡住开机画面）
- *   5. font_ttf_init()  从 /sdcard/fonts 挑 .ttf，用 FreeType 建 24px 字体，
- *                       成功后切到字形演示页（同样放在首帧之后）
- *
- * 为什么亮度要放在最后：屏上电时显存内容是随机/残留的，先点亮会先闪一帧白屏。
- * 参考项目（night-player）也是这个"全黑启动"策略。
- */
+/* Player boot: splash, touch, RTC, audio, TF card, fonts, library, UI, keys.
+ * USB boot branches after touch and owns the raw card exclusively. */
+#include "ui/music_palette.h"
 #include <stdio.h>
 
 #include "core/hardware/audio/audio_out.h"
@@ -41,6 +28,7 @@
 #include "core/network/bt_music.h"
 #include "core/network/wireless_mode.h"
 #include "app_settings.h"
+#include "core/network/bt_receiver.h"
 #include "core/network/wifi_mgr.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -438,35 +426,6 @@ static void boot_stage_mark(uint32_t stage)
 }
 
 /**
- * 把 SD 卡状态拼成界面文字并回填到右上角。
- *
- * 在持 LVGL 锁的临界区里调用（本函数不做加锁，由调用方负责）。
- */
-static void app_ui_update_sd_info(uint32_t read_kb_s)
-{
-    char text[96];
-
-    if (!sd_card_is_mounted()) {
-        snprintf(text, sizeof(text), "SD 未检测到");
-        app_ui_set_sd_info(text);
-        return;
-    }
-
-    uint64_t total_bytes = sd_card_get_total_bytes();
-    uint32_t freq_khz = sd_card_get_real_freq_khz();
-
-    if (read_kb_s > 0) {
-        snprintf(text, sizeof(text), "SD 已挂载\n%.1f GB · %u MHz\n读 %.1f MB/s",
-                 (double)total_bytes / (1024.0 * 1024.0 * 1024.0), (unsigned)(freq_khz / 1000),
-                 (double)read_kb_s / 1024.0);
-    } else {
-        snprintf(text, sizeof(text), "SD 已挂载\n%.1f GB · %u MHz",
-                 (double)total_bytes / (1024.0 * 1024.0 * 1024.0), (unsigned)(freq_khz / 1000));
-    }
-    app_ui_set_sd_info(text);
-}
-
-/**
  * 按键回调（在按键任务上下文执行，不是 LVGL 任务）。
  *
  * volume_control_step() 内部自己拿 LVGL 锁再改界面，所以这里不用加锁，
@@ -592,9 +551,10 @@ void app_main(void)
 
     /* 1. 屏：初始化完成后背光亮度是 0（初始化命令表里 0x51=0），先别亮 */
     /* 传输完成回调由 esp_lvgl_adapter 注册到 panel_io，display 层不再挂 flush 回调 */
+    music_theme_load();
     usb_disk_load();
     boot_mode_t mode = boot_mode_get();
-    ESP_LOGI(TAG, "boot mode: %s", mode == BOOT_UAC ? "UAC" : mode == BOOT_DISK ? "USB" : "player");
+    ESP_LOGI(TAG, "boot mode: %s", mode == BOOT_UAC ? "UAC" : mode == BOOT_DISK ? "USB" : mode == BOOT_BT_RECEIVER ? "Bluetooth receiver" : "player");
     if (mode == BOOT_PLAYER) wireless_mode_load();
     ESP_ERROR_CHECK(display_init(NULL, NULL));
     boot_stage_mark(BOOT_STAGE_DISPLAY);
@@ -602,6 +562,11 @@ void app_main(void)
     /* 2. LVGL 移植层：依赖面板句柄，必须排在 display 之后 */
     ESP_ERROR_CHECK(lvgl_port_init(display_get_panel_handle()));
     boot_stage_mark(BOOT_STAGE_LVGL);
+    if (mode == BOOT_BT_RECEIVER && sd_card_init() == ESP_OK &&
+        font_ttf_prepare() == ESP_OK && lvgl_port_lock(0)) {
+        ESP_LOGI(TAG, "BT metadata font: %s", esp_err_to_name(font_ttf_init()));
+        lvgl_port_unlock();
+    }
 
     /* 3. 画首帧 → 同步刷满整屏 → 再点亮 */
     if (lvgl_port_lock(0)) {
@@ -620,7 +585,7 @@ void app_main(void)
      *    这样开机画面已经可见，不会白屏半秒。失败只 WARN（界面仍能显示）。 */
     boot_stage_mark(BOOT_STAGE_TOUCH);
     if (touch_init() == ESP_OK) {
-        lvgl_port_set_touch_handle(touch_get_handle());
+        if (mode != BOOT_PLAYER) lvgl_port_set_touch_handle(touch_get_handle());
         boot_stage_mark(BOOT_STAGE_TOUCH_READY);
     } else {
         ESP_LOGW(TAG, "触摸初始化失败，界面只能看不能点");
@@ -653,9 +618,9 @@ void app_main(void)
         ESP_LOGW(TAG, "I2S 初始化失败，跳过音频播放");
     }
 
-    if (mode == BOOT_UAC) {
-        esp_err_t err = usb_audio_start();
-        ESP_LOGI(TAG, "USB Audio: %s", esp_err_to_name(err));
+    if (mode == BOOT_UAC || mode == BOOT_BT_RECEIVER) {
+        esp_err_t err = mode == BOOT_UAC ? usb_audio_start() : bt_receiver_start();
+        ESP_LOGI(TAG, "%s: %s", mode == BOOT_UAC ? "USB Audio" : "Bluetooth receiver", esp_err_to_name(err));
         if (err != ESP_OK && lvgl_port_lock(0)) {
             menu_ui_usb_error();
             lvgl_port_unlock();
@@ -667,7 +632,6 @@ void app_main(void)
     /* 5. SD 卡：挂载失败不影响开机，界面显示"未检测到"即可 */
     boot_stage_mark(BOOT_STAGE_SD_START);
     esp_err_t sd_ret = sd_card_init();
-    uint32_t sd_read_kb_s = 0;
     if (sd_ret == ESP_OK) {
         boot_stage_mark(BOOT_STAGE_SD_DONE);
         online_login_restore();
@@ -680,24 +644,16 @@ void app_main(void)
 
 #if CONFIG_SD_CARD_BENCHMARK
         /* 读吞吐量自测：用来判断当前时钟对走线还有多少余量 */
-        sd_read_kb_s = sd_card_benchmark_read_kb_s();
+        (void)sd_card_benchmark_read_kb_s();
 #endif
     } else {
         ESP_LOGW(TAG, "SD 卡不可用（%s），继续启动", esp_err_to_name(sd_ret));
     }
 
-    /* 6. 回填 SD 状态到界面（非 LVGL 任务改 UI 必须持锁） */
-    if (lvgl_port_lock(1000)) {
-        app_ui_update_sd_info(sd_read_kb_s);
-        lvgl_port_unlock();
-    }
-
-    /* 7. FreeType + SD 卡字体：从 /sdcard/fonts 里挑一个 .ttf 按 24px 光栅化，
-     *    成功后打印行高与字形自检（'A' / '永'），失败只 WARN。
-     *    字体本身留给后面的界面用（播放器界面的中文标题），不影响显示链路 */
     if (sd_card_is_mounted()) {
         boot_stage_mark(BOOT_STAGE_FONT_SCAN);
-        if (lvgl_port_lock(5000)) {
+        esp_err_t prepared = font_ttf_prepare();
+        if (prepared == ESP_OK && lvgl_port_lock(0)) {
             ESP_LOGI(TAG, "加载字体前：内部 RAM 余量 %u B，PSRAM 余量 %u B",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -721,8 +677,10 @@ void app_main(void)
         cover_art_init();
         lyrics_style_init(); /* 歌词背景样式（NVS 里的 ui/lbg_v2），默认纯黑 */
     }
-    if (lvgl_port_lock(5000)) {
+    if (tx) music_player_prepare_library();
+    if (lvgl_port_lock(0)) {
         player_ui_show();
+        app_ui_finish();
         if (tx != NULL) {
             music_player_init();
             menu_ui_open_startup_page();
@@ -730,6 +688,8 @@ void app_main(void)
         boot_stage_mark(BOOT_STAGE_DEMO_SHOWN);
         lvgl_port_unlock();
     }
+
+    if (touch_get_handle()) lvgl_port_set_touch_handle(touch_get_handle());
 
     /* 11. 按键：下键 GPIO61 + 上键（AXP2101 电源键，挂在 I²C0 上）。
      *     放最后：按键任务一起来就可能立刻调音量，此时 DAC / 音量状态 / 界面都已就绪。 */

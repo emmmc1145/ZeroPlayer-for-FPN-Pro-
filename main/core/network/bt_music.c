@@ -6,6 +6,8 @@
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
+#include "esp_avrc_api.h"
+#include "core/music/music_player.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -289,6 +291,33 @@ static void audio_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
     }
 }
 
+static void remote_key_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *p)
+{
+    if (event != ESP_AVRC_TG_PASSTHROUGH_CMD_EVT ||
+        p->psth_cmd.key_state != ESP_AVRC_PT_CMD_STATE_PRESSED) return;
+    switch (p->psth_cmd.key_code) {
+    case ESP_AVRC_PT_CMD_FORWARD: music_player_remote_key(false, 1); break;
+    case ESP_AVRC_PT_CMD_BACKWARD: music_player_remote_key(false, -1); break;
+    case ESP_AVRC_PT_CMD_PLAY: music_player_remote_key(true, 0); break;
+    case ESP_AVRC_PT_CMD_PAUSE: music_player_remote_key(false, 0); break;
+    default: break;
+    }
+}
+
+static esp_err_t initialize_remote_keys(void)
+{
+    esp_err_t ret = esp_avrc_tg_init();
+    if (ret != ESP_OK) return ret;
+    ret = esp_avrc_tg_register_callback(remote_key_cb);
+    if (ret != ESP_OK) return ret;
+    esp_avrc_psth_bit_mask_t commands = {0};
+    const esp_avrc_pt_cmd_t keys[] = {ESP_AVRC_PT_CMD_FORWARD, ESP_AVRC_PT_CMD_BACKWARD,
+                                      ESP_AVRC_PT_CMD_PLAY, ESP_AVRC_PT_CMD_PAUSE};
+    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+        esp_avrc_psth_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &commands, keys[i]);
+    return esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &commands);
+}
+
 static esp_err_t initialize(void)
 {
     if (!wireless_radio_enabled(WIRELESS_BT)) return ESP_ERR_INVALID_STATE;
@@ -313,6 +342,8 @@ static esp_err_t initialize(void)
     esp_bt_gap_set_security_param(ESP_BT_SP_IOCAP_MODE, &capability, sizeof(capability));
     esp_bt_pin_code_t pin = {'0','0','0','0'};
     esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, 4, pin);
+    result = initialize_remote_keys();
+    if (result != ESP_OK) ESP_LOGW(TAG, "AVRCP target: %s", esp_err_to_name(result));
     return esp_a2d_source_init();
 }
 
@@ -629,6 +660,7 @@ static esp_err_t shutdown_stack(void)
             int64_t deadline = esp_timer_get_time() + 2000000;
             while (!s_profile_down && esp_timer_get_time() < deadline) vTaskDelay(pdMS_TO_TICKS(10));
         }
+        esp_avrc_tg_deinit();
         esp_err_t err = esp_bluedroid_disable();
         if (err != ESP_OK) return err;
     }

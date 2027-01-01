@@ -1,3 +1,4 @@
+#include "ui/music_palette.h"
 #include "ui/bt_ui.h"
 #include "core/network/bt_music.h"
 #include "core/ui/font_ttf.h"
@@ -40,10 +41,10 @@ static lv_obj_t *button(lv_obj_t *parent, int left, int top, int width, const ch
     lv_obj_set_scrollable(row, false);
     lv_obj_set_size(row, width, 58);
     lv_obj_set_pos(row, left, top);
-    lv_obj_set_style_bg_color(row, lv_color_hex(0x253042), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(UI_THEME(0x253042, MUSIC_HIGH)), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(row, 17, 0);
-    lv_obj_t *caption = text(row, title, s_font, 0xf5f8ff);
+    lv_obj_set_style_radius(row, UI_THEME(17, 24), 0);
+    lv_obj_t *caption = text(row, title, s_font, UI_THEME(0xf5f8ff, MUSIC_WHITE));
     lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
     lv_obj_set_width(caption, width - 20);
     lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
@@ -102,7 +103,7 @@ static void toggle_auto(lv_event_t *event)
 
 static void section(const char *title)
 {
-    lv_obj_align(text(s_list, title, s_font, 0x9EADC4), LV_ALIGN_TOP_LEFT, 10, s_top);
+    lv_obj_align(text(s_list, title, s_font, UI_THEME(0x9EADC4, MUSIC_MUTED)), LV_ALIGN_TOP_LEFT, 10, s_top);
     s_top += 36;
 }
 
@@ -116,12 +117,12 @@ static const char *device_name(bt_music_device_t *device)
 static lv_obj_t *device_row(bt_music_device_t *device, unsigned index, const char *detail, bool active)
 {
     lv_obj_t *row = button(s_list, 0, s_top, 420, device_name(device), select_device, index);
-    lv_obj_set_style_bg_color(row, lv_color_hex(active ? 0x12384B : 0x1B2330), 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(active ? UI_THEME(0x12384B, MUSIC_SELECTED) : UI_THEME(0x1B2330, MUSIC_SURFACE)), 0);
     lv_obj_t *name = lv_obj_get_child(row, 0);
     lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_width(name, active ? 224 : 290);
     lv_obj_align(name, LV_ALIGN_LEFT_MID, 16, 0);
-    lv_obj_t *status = text(row, detail, s_font, active ? 0x70DAFF : 0x9EADC4);
+    lv_obj_t *status = text(row, detail, s_font, active ? UI_THEME(0x70DAFF, MUSIC_PRIMARY) : UI_THEME(0x9EADC4, MUSIC_MUTED));
     lv_obj_align(status, LV_ALIGN_RIGHT_MID, -16, 0);
     s_top += 64;
     s_rows++;
@@ -153,7 +154,7 @@ static void highlight(void)
 {
     bool aac = bt_music_prefers_aac();
     for (int index = 0; index < 2; index++) {
-        lv_obj_set_style_bg_color(s_codec[index], lv_color_hex(index == aac ? 0x196D98 : 0x253042), 0);
+        lv_obj_set_style_bg_color(s_codec[index], lv_color_hex(index == aac ? UI_THEME(0x196D98, MUSIC_SELECTED) : UI_THEME(0x253042, MUSIC_HIGH)), 0);
     }
 }
 
@@ -184,7 +185,7 @@ static void refresh(lv_timer_t *timer)
     else if (s_view.state == BT_IDLE && s_view.count) message = "点击附近设备配对";
     else if (s_view.state == BT_STREAMING && s_view.fallback) message = "已回退至 SBC";
     lv_label_set_text(s_status, message);
-    lv_obj_set_style_bg_color(s_switch, lv_color_hex(s_view.auto_connect ? 0x36BF83 : 0x465064), 0);
+    lv_obj_set_style_bg_color(s_switch, lv_color_hex(s_view.auto_connect ? UI_THEME(0x36BF83, MUSIC_SELECTED) : UI_THEME(0x465064, MUSIC_LINE)), 0);
     lv_obj_align(lv_obj_get_child(s_switch, 0), s_view.auto_connect ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID,
                  s_view.auto_connect ? -4 : 4, 0);
     if (s_view.state == BT_SCANNING && s_drawn == BT_SCANNING && s_view.count) {
@@ -215,7 +216,7 @@ static void refresh(lv_timer_t *timer)
         s_rows = 0;
         update_nearby();
         if (!s_rows && s_view.state != BT_SCANNING) {
-            lv_obj_t *empty = text(s_list, "请将耳机置于配对模式", s_font, 0x8998AE);
+            lv_obj_t *empty = text(s_list, "请将耳机置于配对模式", s_font, UI_THEME(0x8998AE, MUSIC_DIM));
             lv_obj_align(empty, LV_ALIGN_TOP_LEFT, 12, s_top + 8);
         }
     }
@@ -236,17 +237,17 @@ void bt_ui_open(lv_event_t *event)
     lv_obj_set_size(s_root, 460, 460);
     lv_obj_set_scrollable(s_root, false);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s_root, lv_color_hex(0x000000), 0);
-    lv_obj_t *arrow = text(s_root, LV_SYMBOL_LEFT, &lv_font_montserrat_24, 0xffffff);
+    lv_obj_set_style_bg_color(s_root, lv_color_hex(MUSIC_BG), 0);
+    lv_obj_t *arrow = text(s_root, LV_SYMBOL_LEFT, &lv_font_montserrat_24, UI_THEME(0xffffff, MUSIC_WHITE));
     lv_obj_align(arrow, LV_ALIGN_TOP_LEFT, 32, 26);
     lv_obj_set_clickable(arrow, true);
     lv_obj_set_ext_click_area(arrow, 18);
     lv_obj_add_event_cb(arrow, back, LV_EVENT_CLICKED, NULL);
-    lv_obj_align(text(s_root, "蓝牙", s_font, 0xffffff), LV_ALIGN_TOP_MID, 0, 21);
+    lv_obj_align(text(s_root, "蓝牙", s_font, UI_THEME(0xffffff, MUSIC_WHITE)), LV_ALIGN_TOP_MID, 0, 21);
     s_action = lv_obj_get_child(button(s_root, 322, 10, 118, "扫描", action, 0), 0);
     s_codec[0] = button(s_root, 20, 75, 125, "SBC 优先", choose_codec, 0);
     s_codec[1] = button(s_root, 151, 75, 125, "AAC 优先", choose_codec, 1);
-    lv_obj_align(text(s_root, "自动回连", s_font, 0xe2eaff), LV_ALIGN_TOP_LEFT, 284, 89);
+    lv_obj_align(text(s_root, "自动回连", s_font, UI_THEME(0xe2eaff, MUSIC_WHITE)), LV_ALIGN_TOP_LEFT, 284, 89);
     s_switch = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_switch);
     lv_obj_set_scrollable(s_switch, false);
@@ -262,10 +263,10 @@ void bt_ui_open(lv_event_t *event)
     lv_obj_set_scrollable(knob, false);
     lv_obj_set_size(knob, 26, 26);
     lv_obj_set_style_radius(knob, 13, 0);
-    lv_obj_set_style_bg_color(knob, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_bg_color(knob, lv_color_hex(UI_THEME(0xffffff, MUSIC_WHITE)), 0);
     lv_obj_set_style_bg_opa(knob, LV_OPA_COVER, 0);
     highlight();
-    s_status = text(s_root, "", s_font, 0xB7C6DB);
+    s_status = text(s_root, "", s_font, UI_THEME(0xB7C6DB, MUSIC_MUTED));
     lv_obj_set_width(s_status, 420);
     lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);

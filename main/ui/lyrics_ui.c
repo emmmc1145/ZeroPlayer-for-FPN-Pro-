@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /**
  * @file lyrics_ui.c
  * @brief 歌词页实现（见 lyrics_ui.h）
@@ -11,6 +12,7 @@
  *   那块 buffer 里未必真有所属屏幕的内容，容易出现花屏/残影。
  */
 #include "ui/lyrics_ui.h"
+#include "ui/spectrum_ui.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -40,26 +42,16 @@ static const char *TAG = "lyrics_ui";
  * 缩到 340 行高后一帧约 16ms，正好卡在刷新节奏上，滚起来是连续的。 */
 #define LYRIC_BAND_TOP   72        /* 歌词窗口上沿：给顶部文件名留出距离 */
 #define LYRIC_BAND_H     (SCR_H - LYRIC_BAND_TOP)
-/* 窗口行数：只在内存里保留当前行附近这么多行，而不是整首 33 行。
- *
- * 关键不是"省内存"，而是**屏幕上下都要有字**：可视窗口 LYRIC_BAND_H 270 高、
- * 一行 26px 加行距 18 约 50px，屏内能露 5 行左右。窗口只留 5 行时，当前行一居中，
- * 上下各只剩 2 行 ≈ 100px，band 上下就会露出空白——看起来就是"后面的词不出现，
- * 等播到了才补上来"。这里留 11 行（上 3 下 7 起步，refill 时再滑），
- * 任何时候 band 之外都还有好几行垫着，视觉上永远不会看到空白。
- *
- * 为什么敢留 11 行：歌词字体是取模的位图字体（`font_lyrics_26`），填一行文字只是
- * 排版 + 拷指针，没有 FreeType 光栅化；早先 33 行一次建完要 4.2 秒是因为当时用
- * TTF 现场取模（一个字 8~10ms）。 */
+/* Reusable row pool with five lines of overscan on each side. */
 #define LYRICS_UI_WINDOW 11
-#define LYRICS_UI_HALF   3  /* 窗口从当前行往上留几行（其余都留在下面） */
+#define LYRICS_UI_HALF (LYRICS_UI_WINDOW / 2)
 
 #define COLOR_PAGE_BG    MUSIC_BG
 #define COLOR_SCRIM      0x000000 /* 浅黑遮罩：只压一点亮度，封面还看得见 */
-#define COLOR_TITLE      0xDCE6F2
-#define COLOR_LYRIC_DIM  0x6C7686 /* 其它行：暗一档的实色，代替原来的 60% 透明 */
-#define COLOR_PROG_BG    0x2A3342
-#define COLOR_PROG_FG    0x4CC2FF
+#define COLOR_TITLE      UI_THEME(0xDCE6F2, MUSIC_WHITE)
+#define COLOR_LYRIC_DIM  UI_THEME(0x6C7686, MUSIC_DIM) /* 其它行：暗一档的实色，代替原来的 60% 透明 */
+#define COLOR_PROG_BG    UI_THEME(0x2A3342, MUSIC_LINE)
+#define COLOR_PROG_FG    UI_THEME(0x4CC2FF, MUSIC_PRIMARY)
 
 #define SCRIM_OPA        LV_OPA_50
 #define LYRIC_DIM_OPA    LV_OPA_COVER /* 非当前行不用半透明：改用更暗的实色。半透明字形每个像素都要做一次混合，明显更慢 */
@@ -79,20 +71,12 @@ static lv_obj_t *s_prog_fg;              /* 底部进度条（已播放部分）
 static lv_obj_t *s_no_lyric;             /* "暂无歌词"提示 */
 static lv_obj_t *s_title;                /* 顶栏曲名（跑马灯） */
 static char s_title_shown[96];           /* 顶栏当前已经显示的文字，用来判断要不要换 */
-static lv_obj_t *s_lines[LYRICS_UI_WINDOW]; /* 只保留窗口内的 7 行，文字随播放进度换 */
-static int s_win_start = -100000;           /* 窗口第一行对应整首歌词的第几行 */
-static int s_fill_order[LYRICS_UI_WINDOW];  /* 逐行填充的顺序（从当前行向外） */
-static int s_fill_step;
-
-/* 字形预热的游标：正在预热哪一行、该行已处理到第几个字节 */
+static lv_obj_t *s_lines[LYRICS_UI_WINDOW];
+static int s_win_start = -1;           /* 窗口第一行对应整首歌词的第几行 */
 static int s_cur_slot = -1; /* 当前高亮在窗口里的槽位 */
-
-#define LYRICS_UI_FILL_EDGE 2 /* 当前行离窗口边缘不到这么多行时才重排窗口（留够前瞻） */
-
 static int s_line_cnt;
 static int s_cur_idx = -1;
 static lv_timer_t *s_tick;
-static const lv_font_t *s_font;          /* 26px 歌词字体（位图，编进固件） */
 static lv_obj_t *s_bg_img;                /* 背景图对象（画的是压暗位图） */
 static uint8_t *s_bg_canvas;             /* 压暗后的 460x460 RGB565 位图（PSRAM，常驻复用） */
 static lv_image_dsc_t s_bg_dsc;          /* 指向 s_bg_canvas 的常驻描述符 */
@@ -133,7 +117,7 @@ static lv_color_t highlight_for(const lv_image_dsc_t *bg)
 {
     if (!bg || !bg->data || bg->header.cf != LV_IMG_CF_TRUE_COLOR ||
         bg->header.w != SCR_W || bg->header.h != SCR_H || bg->data_size < SCR_W * SCR_H * 2) {
-        return lv_color_hex(MUSIC_MINT);
+        return lv_color_hex(MUSIC_PRIMARY);
     }
     enum { COLUMNS = 17, ROWS = 5 };
     float samples[COLUMNS * ROWS];
@@ -152,7 +136,7 @@ static lv_color_t highlight_for(const lv_image_dsc_t *bg)
         }
     }
     lv_color_hsv_t tone = lv_color_rgb_to_hsv(red / count, green / count, blue / count);
-    if (tone.s < 12 || tone.v < 8) tone = lv_color_to_hsv(lv_color_hex(MUSIC_MINT));
+    if (tone.s < 12 || tone.v < 8) tone = lv_color_to_hsv(lv_color_hex(MUSIC_PRIMARY));
     float white = contrast_score(lv_color_white(), samples, count);
     float black = contrast_score(lv_color_black(), samples, count);
     bool light = white >= black;
@@ -177,9 +161,8 @@ static void update_highlight(const lv_image_dsc_t *bg)
 
 static const lv_font_t *lyric_font_create(void)
 {
-    s_font = font_ttf_get();
-    if (!s_font) s_font = &lv_font_montserrat_26;
-    return s_font;
+    const lv_font_t *font = font_ttf_get_lyrics();
+    return font ? font : &lv_font_montserrat_26;
 }
 
 /** 把第 idx 行滚到可视区正中
@@ -240,106 +223,48 @@ static void center_slot(int slot, bool animate)
     move_column(LYRIC_BAND_H / 2 - line_center, animate);
 }
 
-/** 换窗口：把当前行附近的 7 行文字填进固定位置的 7 个 label
- *
- * 之所以只留一个窗口，而不是把 33 行都建出来：
- * 26px 汉字每个字形都要 FreeType 现场光栅化（实测 ~10ms/字），33 行 ~500 字要
- * 4.2 秒才能建完，界面整个冻住。窗口 7 行 ~110 字仍要 1 秒左右，
- * 所以再拆一层：**每次只填一行**（居中那行先出，其余由 200ms 的 tick 逐行补），
- * 打开歌词页时立刻有内容，剩下的字在接下来的几拍里补齐，界面全程可响应。
- */
-static void window_fill(int idx)
-{
-    int start = idx - LYRICS_UI_HALF;
-    if (start > s_line_cnt - LYRICS_UI_WINDOW) {
-        start = s_line_cnt - LYRICS_UI_WINDOW;
-    }
-    if (start < 0) {
-        start = 0;
-    }
-    if (start == s_win_start) {
-        return; /* 窗口没变，只改高亮即可 */
-    }
-    s_win_start = start;
-    s_fill_step = 0;
-    /* 填充顺序：当前行 → 下一行 → 上一行 → 再外一层……（当前行永远第一个出字） */
-    const int slot = idx - start;
-    int n = 0;
-    s_fill_order[n++] = slot;
-    for (int d = 1; n < LYRICS_UI_WINDOW && d < LYRICS_UI_WINDOW; d++) {
-        if (slot + d < LYRICS_UI_WINDOW) {
-            s_fill_order[n++] = slot + d;
-        }
-        if (n < LYRICS_UI_WINDOW && slot - d >= 0) {
-            s_fill_order[n++] = slot - d;
-        }
-    }
-    while (n < LYRICS_UI_WINDOW) { /* 兜底：不该发生 */
-        s_fill_order[n++] = slot;
-    }
-    for (int i = 0; i < LYRICS_UI_WINDOW; i++) {
-        const int line = start + i;
-        lv_label_set_text(s_lines[i], (line >= 0 && line < s_line_cnt) ? lyrics_line_text(line) : " ");
-        /* 新进窗口的行统一先压暗，apply_current 再把当前行点亮 */
-        lv_obj_set_style_text_color(s_lines[i], lv_color_hex(COLOR_LYRIC_DIM), 0);
-        lv_obj_set_style_text_opa(s_lines[i], LYRIC_DIM_OPA, 0);
-    }
-    /* 位图字体取字不花时间，直接一次填满 */
-    s_fill_step = LYRICS_UI_WINDOW;
-    s_cur_slot = -1; /* 整窗刚重排过，高亮槽位重新认 */
-}
-
-/** 往窗口里补一行文字（从中间往上下交替），返回是否还有没填完的 */
-static bool window_fill_next(void)
-{
-    if (s_win_start < 0 || s_fill_step >= LYRICS_UI_WINDOW) {
-        return false;
-    }
-    const int i = s_fill_order[s_fill_step++];
-    const int line = s_win_start + i;
-    lv_label_set_text(s_lines[i], (line >= 0 && line < s_line_cnt) ? lyrics_line_text(line) : "");
-    return s_fill_step < LYRICS_UI_WINDOW;
-}
-
-/** 切到第 idx 行：必要时换窗口，再把当前行点亮、居中 */
+/* Keep overlapping labels in the flex column. Only recycle offscreen rows. */
 static void apply_current(int idx, bool animate)
 {
-    if (idx == s_cur_idx) {
-        return;
-    }
-    s_cur_idx = idx;
-    if (idx < 0 || idx >= s_line_cnt) {
-        return;
-    }
+    if (!s_col || idx < 0 || idx >= s_line_cnt || idx == s_cur_idx) return;
+    const int count = LYRICS_UI_WINDOW;
+    int start = idx - LYRICS_UI_HALF;
+    if (start > s_line_cnt - count) start = s_line_cnt - count;
+    if (start < 0) start = 0;
 
-
-    /* 只重排变化的那一行：
-       窗口里的 5 个 label 文字一旦整体平移，LVGL 会把 5 个 label 全部重新排版
-       （实测约 250ms）；而换行时真正变贵的是"新进窗口那一行"的字形。
-       所以只在当前行贴到窗口边缘时才重排窗口，中间几行只挪高亮（十几 ms）。 */
-    const int probe = idx - s_win_start;
-    if (s_win_start < 0 || probe < LYRICS_UI_FILL_EDGE || probe > LYRICS_UI_WINDOW - 1 - LYRICS_UI_FILL_EDGE) {
-        window_fill(idx);
-    }
-
-    const int slot = idx - s_win_start;
-    if (s_cur_slot >= 0 && s_cur_slot != slot && s_cur_slot < LYRICS_UI_WINDOW) {
+    int delta = start - s_win_start;
+    bool overlap = s_win_start >= 0 && delta > -count && delta < count;
+    if (s_cur_slot >= 0) {
         lv_obj_set_style_text_color(s_lines[s_cur_slot], lv_color_hex(COLOR_LYRIC_DIM), 0);
-        lv_obj_set_style_text_opa(s_lines[s_cur_slot], LYRIC_DIM_OPA, 0);
     }
-    if (slot >= 0 && slot < LYRICS_UI_WINDOW) {
-        lv_obj_set_style_text_color(s_lines[slot], s_highlight, 0);
-        lv_obj_set_style_text_opa(s_lines[slot], LV_OPA_COVER, 0);
-        s_cur_slot = slot;
-    }
-    center_slot(slot, animate);
-    s_cur_idx = idx;
 
-    if (!animate && slot >= 0 && slot < LYRICS_UI_WINDOW) {
-        ESP_LOGI(TAG, "列 y=%d，当前行 y=%d（窗口高 %d，行高 %d，槽位 %d）", (int)lv_obj_get_style_translate_y(s_col, 0),
-                 (int)lv_obj_get_y(s_lines[slot]), LYRIC_BAND_H, (int)lv_obj_get_height(s_lines[slot]), slot);
+    if (!overlap) {
+        for (int i = 0; i < count; ++i) {
+            lv_label_set_text(s_lines[i], start + i < s_line_cnt ? lyrics_line_text(start + i) : " ");
+        }
+    } else if (delta) {
+        // Preserve the screen position of a retained row, including wrapped lyrics.
+        lv_obj_t *anchor = s_lines[delta > 0 ? delta : 0];
+        lv_obj_update_layout(s_col);
+        int32_t before = lv_obj_get_y(anchor) + lv_obj_get_style_translate_y(s_col, 0);
+        for (int n = 0; n < abs(delta); ++n) {
+            lv_obj_t *row = lv_obj_get_child(s_col, delta > 0 ? 0 : count - 1);
+            lv_obj_move_to_index(row, delta > 0 ? count - 1 : 0);
+            int line = delta > 0 ? s_win_start + count + n : s_win_start - 1 - n;
+            lv_label_set_text(row, lyrics_line_text(line));
+        }
+        for (int i = 0; i < count; ++i) s_lines[i] = lv_obj_get_child(s_col, i);
+        lv_obj_update_layout(s_col);
+        move_column(before - lv_obj_get_y(anchor), false);
     }
+
+    s_win_start = start;
+    s_cur_slot = idx - start;
+    lv_obj_set_style_text_color(s_lines[s_cur_slot], s_highlight, 0);
+    center_slot(s_cur_slot, animate && overlap && abs(idx - s_cur_idx) <= 1);
+    s_cur_idx = idx;
 }
+
 
 /** 当前应该高亮的行号
  *
@@ -407,6 +332,41 @@ static void show_lines(void)
     apply_current(index < 0 ? 0 : index, false);
 }
 
+static lv_obj_t *s_spectrum;
+
+static void close_spectrum(void)
+{
+    if (!s_spectrum) return;
+    lv_obj_delete(s_spectrum);
+    s_spectrum = NULL;
+    lv_obj_set_style_text_opa(s_title, LV_OPA_80, 0);
+    lv_timer_ready(s_tick);
+    ESP_LOGI(TAG, "spectrum closed");
+}
+
+static void open_spectrum(void)
+{
+    if (s_spectrum) return;
+    s_spectrum = lv_obj_create(s_page);
+    lv_obj_remove_style_all(s_spectrum);
+    lv_obj_set_size(s_spectrum, SCR_W, SCR_H);
+    lv_obj_set_scrollable(s_spectrum, false);
+    lv_obj_set_style_bg_color(s_spectrum, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_spectrum, LV_OPA_COVER, 0);
+    if (!spectrum_ui_create(s_spectrum, 100)) {
+        close_spectrum();
+        return;
+    }
+    lv_obj_t *note = lv_label_create(s_spectrum);
+    lv_label_set_text(note, LV_SYMBOL_AUDIO);
+    lv_obj_set_style_text_font(note, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_color(note, lv_color_hex(0x567aff), 0);
+    lv_obj_align(note, LV_ALIGN_BOTTOM_MID, 0, -32);
+    lv_obj_move_foreground(s_title);
+    lv_obj_set_style_text_opa(s_title, LV_OPA_COVER, 0);
+    ESP_LOGI(TAG, "spectrum opened");
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
@@ -414,6 +374,7 @@ static void tick_cb(lv_timer_t *t)
         return;
     }
     refresh_title();
+    if (s_spectrum) return;
     if (s_no_lyric && lyrics_available()) {
         lv_obj_delete(s_no_lyric);
         s_no_lyric = NULL;
@@ -428,10 +389,6 @@ static void tick_cb(lv_timer_t *t)
             lv_obj_set_hidden(s_bg_img, false);
             update_highlight(want);
         }
-    }
-    /* 窗口里还有没填的字：一拍补一行（每行 ~100ms 的字形渲染，摊到几拍做完，界面不冻） */
-    if (s_col && s_fill_step < LYRICS_UI_WINDOW) {
-        window_fill_next();
     }
     if (lyrics_available() && lyrics_is_timed()) {
         apply_current(current_index(), true);
@@ -448,7 +405,9 @@ static void tick_cb(lv_timer_t *t)
 static void lyrics_swipe_cb(lv_dir_t dir)
 {
     /* 歌词页是左滑进来的，所以"右滑"才是回退；顺手也认下滑，跟别的页面一致 */
-    if (dir == LV_DIR_RIGHT || dir == LV_DIR_BOTTOM) {
+    if (dir == LV_DIR_LEFT) open_spectrum();
+    else if (dir == LV_DIR_RIGHT && s_spectrum) close_spectrum();
+    else if (dir == LV_DIR_RIGHT || dir == LV_DIR_BOTTOM) {
         lyrics_ui_hide();
     }
 }
@@ -572,7 +531,7 @@ static void build_lyric_list(const lv_font_t *font, lv_obj_t *parent)
         s_lines[i] = l;
     }
     s_cur_idx = -1;
-    s_win_start = -100000; /* 强制第一帧填满窗口 */
+    s_win_start = -1; /* 强制第一帧填满窗口 */
     /* 建完先把布局跑一遍：否则紧随其后的 apply_current() 拿到的是旧坐标（全 0），
        偏移量算错会把整列推到窗口外 —— 表现就是"歌词页一片空白"。 */
     lv_obj_update_layout(s_col);
@@ -721,6 +680,7 @@ void lyrics_ui_hide(void)
     if (s_page == NULL) {
         return;
     }
+    close_spectrum();
     if (s_tick != NULL) {
         lv_timer_delete(s_tick);
         s_tick = NULL;
@@ -757,7 +717,7 @@ bool lyrics_ui_is_visible(void)
 
 void lyrics_ui_set_position(int64_t ms)
 {
-    if (s_page == NULL || !lyrics_available()) {
+    if (s_spectrum || s_page == NULL || !lyrics_available()) {
         return;
     }
     apply_current(lyrics_index_at(ms + LYRIC_LEAD_MS), false);

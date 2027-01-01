@@ -16,7 +16,7 @@
 
 #pragma once
 
-#define ONLINE_API_HOST "music.api.yezau.com"
+#define ONLINE_API_HOST "raspidoc.dpdns.org"
 
 #include <stdbool.h>
 #include <stddef.h>

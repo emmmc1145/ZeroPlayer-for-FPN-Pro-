@@ -8,6 +8,7 @@
  * 视觉与两个菜单一致：纯黑底、深灰圆角卡片、青色强调色。
  * 手势：下滑或右滑返回上一级菜单；左上角箭头同样返回。
  */
+#include "ui/music_palette.h"
 #include "ui/settings_ui.h"
 #include "ui/bt_ui.h"
 #include "ui/net_panel.h"
@@ -42,17 +43,17 @@ static const char *TAG = "settings_ui";
 #define SCR_H        460
 #define HEAD_H       72                        /* 顶部标题栏高度 */
 #define ROW_W        424
-#define ROW_H        66
-#define ROW_GAP      10
+#define ROW_H        UI_THEME(66, 70)
+#define ROW_GAP      UI_THEME(10, 6)
 #define ROW_RADIUS   22
 #define LIST_Y       78
 
 /* ---- 配色（与菜单一致） ---- */
-#define COLOR_BG      0x000000
-#define COLOR_ROW_ON  0x263041
-#define COLOR_TEXT    0xF2F6FA
-#define COLOR_DIM     0x6C7686
-#define COLOR_ACCENT  0x4CC2FF
+#define COLOR_BG      MUSIC_BG
+#define COLOR_ROW_ON  UI_THEME(0x263041, MUSIC_SURFACE)
+#define COLOR_TEXT    UI_THEME(0xF2F6FA, MUSIC_WHITE)
+#define COLOR_DIM     UI_THEME(0x6C7686, MUSIC_DIM)
+#define COLOR_ACCENT  UI_THEME(0x4CC2FF, MUSIC_PRIMARY)
 
 static lv_obj_t *s_scr;
 static bool s_visible;
@@ -172,7 +173,7 @@ static void modes_clicked(lv_event_t *event)
                                                   (font_ttf_get() ? "关闭 Wi-Fi 和蓝牙" : "Wi-Fi and Bluetooth off"));
         lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 200 + mode * 136);
         if (mode == wireless_mode_get()) {
-            lv_obj_set_style_bg_color(button, lv_color_hex(MUSIC_MINT), 0);
+            lv_obj_set_style_bg_color(button, lv_color_hex(MUSIC_PRIMARY), 0);
             lv_obj_set_style_text_color(button, lv_color_hex(MUSIC_BG), 0);
             lv_obj_clear_flag(button, LV_OBJ_FLAG_CLICKABLE);
         }
@@ -271,7 +272,7 @@ static void wireless_item(int index, const char *symbol, const char *text, wirel
     lv_obj_align(toggle, LV_ALIGN_RIGHT_MID, -22, 0);
     lv_obj_set_ext_click_area(toggle, 12);
     lv_obj_clear_flag(toggle, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(0x485568), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(UI_THEME(0x485568, MUSIC_LINE)), LV_PART_MAIN);
     lv_obj_set_style_bg_color(toggle, lv_color_hex(COLOR_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
     if (wireless_radio_enabled(radio)) lv_obj_add_state(toggle, LV_STATE_CHECKED);
     if (!wireless_enabled()) lv_obj_add_state(toggle, LV_STATE_DISABLED);
@@ -334,7 +335,7 @@ static void rate_clicked(lv_event_t *event)
         lv_obj_t *btn = net_btn(s_wireless, 18, 100 + i * 88, ROW_W, names[i],
                                 choose_rate, (void *)(uintptr_t)rates[i]);
         lv_obj_set_height(btn, 68);
-        if (usb_audio_rate() == rates[i]) lv_obj_set_style_bg_color(btn, lv_color_hex(0x245A68), 0);
+        if (usb_audio_rate() == rates[i]) lv_obj_set_style_bg_color(btn, lv_color_hex(UI_THEME(0x245A68, MUSIC_SELECTED)), 0);
     }
     rate_hint = lv_label_create(s_wireless);
     lv_label_set_text(rate_hint, font_ttf_get() ? "下次进入 UAC 模式时生效" : "Applies on next UAC boot");
@@ -358,12 +359,14 @@ static lv_obj_t *make_item(int index, const char *symbol, const char *text, lv_e
     lv_obj_set_size(row, ROW_W, ROW_H);
     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, LIST_Y + index * (ROW_H + ROW_GAP));
     lv_obj_set_style_bg_color(row, lv_color_hex(COLOR_ROW_ON), 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(0x344A61), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(row, lv_color_hex(UI_THEME(0x344A61, MUSIC_PRESSED)), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(row, ROW_RADIUS, 0);
-    lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(0x3A4A63), 0);
-    lv_obj_set_style_border_opa(row, LV_OPA_COVER, 0);
+    if (!music_theme_md3()) {
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(0x3A4A63), 0);
+        lv_obj_set_style_border_opa(row, LV_OPA_COVER, 0);
+    }
     lv_obj_set_scrollable(row, false);
     lv_obj_set_clickable(row, true);
 

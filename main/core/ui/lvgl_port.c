@@ -321,12 +321,13 @@ esp_err_t lvgl_port_init(esp_lcd_panel_handle_t panel_handle)
     adapter_cfg.task_max_delay_ms = 20;
     ESP_RETURN_ON_ERROR(esp_lv_adapter_init(&adapter_cfg), TAG, "初始化 esp_lvgl_adapter 失败");
 
-    esp_lv_adapter_display_config_t disp_cfg = ESP_LV_ADAPTER_DISPLAY_SPI_WITH_PSRAM_DEFAULT_CONFIG(
+    esp_lv_adapter_display_config_t disp_cfg = ESP_LV_ADAPTER_DISPLAY_SPI_WITH_PSRAM_TE_DEFAULT_CONFIG(
         panel_handle, display_get_panel_io_handle(), DISPLAY_H_RES, DISPLAY_V_RES,
-        ESP_LV_ADAPTER_ROTATE_0);
+        ESP_LV_ADAPTER_ROTATE_0, DISPLAY_PIN_TE, DISPLAY_QSPI_PCLK_HZ,
+        4, DISPLAY_BIT_PER_PX);
     disp_cfg.profile.use_psram = true;
     disp_cfg.profile.buffer_height = DISPLAY_V_RES;
-    disp_cfg.profile.require_double_buffer = true;
+    disp_cfg.profile.require_double_buffer = false; /* TE_SYNC 按适配器要求只分配单缓冲 */
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
     ESP_RETURN_ON_FALSE(disp != NULL, ESP_ERR_NO_MEM, TAG, "注册 LVGL 显示失败");
     s_disp = disp;
@@ -352,9 +353,10 @@ esp_err_t lvgl_port_init(esp_lcd_panel_handle_t panel_handle)
 
     ESP_RETURN_ON_ERROR(esp_lv_adapter_start(), TAG, "启动 LVGL 任务失败");
 
-    ESP_LOGI(TAG, "LVGL RGB565 %dx%d, %s, rows=%u, buffers=%d",
+    ESP_LOGI(TAG, "LVGL RGB565 %dx%d, %s, rows=%u, buffers=%d, TE=GPIO%d, QSPI=%dMHz",
              DISPLAY_H_RES, DISPLAY_V_RES, disp_cfg.profile.use_psram ? "PSRAM" : "internal",
-             (unsigned)disp_cfg.profile.buffer_height, disp_cfg.profile.require_double_buffer ? 2 : 1);
+             (unsigned)disp_cfg.profile.buffer_height, disp_cfg.profile.require_double_buffer ? 2 : 1,
+             DISPLAY_PIN_TE, DISPLAY_QSPI_PCLK_HZ / 1000000);
     return ESP_OK;
 }
 

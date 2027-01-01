@@ -18,6 +18,7 @@ bool font_ttf_is_ready(void);
 
 /** 取 24px（CONFIG_FONT_TTF_SIZE）字体，未加载成功时返回 NULL */
 const lv_font_t *font_ttf_get(void);
+const lv_font_t *font_ttf_get_lyrics(void);
 
 /**
  * @brief 取大一号的标题字体（28px，首次调用时才创建并缓存）
@@ -43,6 +44,8 @@ const char *font_ttf_get_file_name(void);
  *         ESP_FAIL 字体文件打不开/不是有效 TTF。
  */
 esp_err_t font_ttf_init(void);
+// Read the font before font_ttf_init, outside the LVGL lock.
+esp_err_t font_ttf_prepare(void);
 
 /** 释放字体（同样需要持 LVGL 锁） */
 void font_ttf_deinit(void);

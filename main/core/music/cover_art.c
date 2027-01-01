@@ -79,6 +79,13 @@ static uint8_t *s_buf_b;
 static uint8_t *s_jpeg;          /* 当前封面的原始 JPEG 字节，PSRAM */
 static size_t s_jpeg_len;        /* 已拷贝的字节数，0 表示"没有待解码的封面" */
 static size_t s_jpeg_off;        /* JPEG 起始偏移：APIC 帧体前面可能还有 mime/描述文本 */
+// Only the worker touches the decoder scratch buffer and s_track_path.
+// Producers transfer ownership of a pending image under this short lock.
+static SemaphoreHandle_t s_guard;
+static unsigned s_epoch, s_job;
+static char s_next_path[COVER_PATH_LEN];
+static uint8_t *s_pending;
+static size_t s_pending_len;
 static bool s_jpeg_weak;         /* 这份 JPEG 只是"弱封面"（picture type ≠ 3） */
 static bool s_visible;           /* 画布当前是否已经挂到界面上 */
 static bool s_track_has_cover;   /* 当前曲目的背景已定（内嵌封面/目录封面/占位图） */
@@ -321,7 +328,6 @@ static void show_placeholder(void)
         }
     }
     commit_canvas();
-    s_track_has_cover = true; /* 占位图也算"这条曲目的背景已经定了"，不再反复兜底 */
     ESP_LOGI(TAG, "没有可用封面，显示内置渐变占位图");
 }
 
@@ -371,7 +377,6 @@ static bool try_generic_cover(void)
         return false;
     }
     commit_canvas();
-    s_track_has_cover = true;
     return true;
 }
 
@@ -442,9 +447,17 @@ static void commit_canvas(void)
        指针，LVGL 可能据此认为"源没变"，某些路径（含解码器/头信息缓存）会继续用
        旧状态；换成一个新的描述符地址就绝对不会被当成同一次设置。 */
     const int slot = (s_work == s_buf_b) ? 1 : 0;
-    if (!lvgl_port_lock(200)) {
-        return; /* 拿不到锁就保持原图，下次换歌再试 */
+    // Never hold the request mutex while waiting for LVGL.
+    if (!lvgl_port_lock(0)) return;
+    xSemaphoreTake(s_guard, portMAX_DELAY);
+    if (s_job != s_epoch) {
+        xSemaphoreGive(s_guard);
+        lvgl_port_unlock();
+        return;
     }
+    s_track_has_cover = true;
+    s_want_fallback = false;
+    xSemaphoreGive(s_guard);
     uint8_t *prev = s_canvas;
     s_canvas = s_work;
     s_work = prev;
@@ -584,7 +597,6 @@ static bool decode_current(void)
         return false;
     }
     commit_canvas();
-    s_track_has_cover = true;
     return true;
 }
 
@@ -648,80 +660,67 @@ static void cover_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (xSemaphoreTake(s_wake, portMAX_DELAY) != pdTRUE) {
-            continue;
-        }
+        xSemaphoreTake(s_wake, portMAX_DELAY);
+        xSemaphoreTake(s_guard, portMAX_DELAY);
+        s_job = s_epoch;
+        strlcpy(s_track_path, s_next_path, sizeof(s_track_path));
+        bool raw = s_raw_pending;
+        s_raw_pending = false;
+        xSemaphoreGive(s_guard);
 
-        /* 换歌后第一件事：先试预渲染文件（fread + memcpy，几十毫秒）。
-           命中就不再等内嵌封面，后面的 on_meta 也会被忽略。 */
-        if (s_raw_pending) {
-            s_raw_pending = false;
-            if (load_raw_canvas()) {
+        if (raw && load_raw_canvas()) {
+            xSemaphoreTake(s_guard, portMAX_DELAY);
+            if (s_job == s_epoch) {
                 s_raw_hit = true;
-                s_track_has_cover = true;
-                s_want_fallback = false;
-                s_jpeg_len = 0;
-                s_jpeg_weak = false;
-                continue;
+                free(s_pending);
+                s_pending = NULL;
             }
-            s_raw_hit = false;
-        }
-
-        /* 弱封面（不是正面图，比如歌手头像）先等一个短窗口：
-           front cover 往往和它前后脚一起到，等不到再用它自己，避免界面先闪一下错误的图。 */
-        while (s_jpeg_weak && s_jpeg_len > 0) {
-            if (xSemaphoreTake(s_wake, pdMS_TO_TICKS(COVER_WEAK_GRACE_MS)) != pdTRUE) {
-                ESP_LOGI(TAG, "只有非正面封面，等了 %d ms 没有更好的，就用它", COVER_WEAK_GRACE_MS);
-                s_jpeg_weak = false;
-                break;
-            }
-            /* 等到了新事件：可能是正面图（s_jpeg_weak 已被回调清掉），也可能是 clear/兜底请求，
-               回到循环顶部按最新的标志重新判断。 */
-        }
-
-        if (s_jpeg_len > 0) {
-            const bool ok = decode_current();
-            s_jpeg_len = 0; /* 解完就丢，PSRAM 里不常驻整张 JPEG */
-            s_jpeg_weak = false;
-            if (!ok) {
-                /* 解不出来（尺寸超限/数据损坏/解码器不可用）：让兜底链接手，
-                   屏上原来的封面继续留着，直到目录封面或占位图替换它。 */
-                s_track_has_cover = false;
-                s_want_fallback = true;
-            }
+            xSemaphoreGive(s_guard);
             continue;
         }
 
-        /* 兜底：内嵌封面没有/不可用，去同目录找 → 卡上通用封面 → 内置占位图 */
-        if (s_want_fallback) {
-            s_want_fallback = false;
-            bool done = false;
-            if (try_dir_cover()) {
-                done = decode_current();
-                s_jpeg_len = 0;
-            }
-            if (!done) {
-                done = try_generic_cover();
-            }
-            if (!done) {
-                show_placeholder();
-            }
+        xSemaphoreTake(s_guard, portMAX_DELAY);
+        if (s_job == s_epoch && s_pending && s_jpeg_weak) {
+            xSemaphoreGive(s_guard);
+            xSemaphoreTake(s_wake, pdMS_TO_TICKS(COVER_WEAK_GRACE_MS));
+            xSemaphoreTake(s_guard, portMAX_DELAY);
+        }
+        if (s_job != s_epoch) {
+            // The grace wait may have consumed the next track's wakeup.
+            xSemaphoreGive(s_guard);
+            xSemaphoreGive(s_wake);
             continue;
         }
+        uint8_t *image = s_pending;
+        size_t length = s_pending_len;
+        s_pending = NULL;
+        bool fallback = s_want_fallback;
+        s_want_fallback = false;
+        xSemaphoreGive(s_guard);
 
-        /* 既没有待解的图、也没有兜底请求 → 这是一次 clear（换歌时丢弃上一首的残留数据）。
-           注意：**不撤掉屏上已有的封面**。换歌的空档期让上一张继续待在背景上，
-           等新封面解好再整体替换；真正没有封面时兜底链会换成占位图，
-           所以这里什么都不用做，反而避免了"黑一下再出图"的闪烁。 */
+        if (image) {
+            uint8_t *scratch = s_jpeg;
+            s_jpeg = image;
+            s_jpeg_len = length;
+            s_jpeg_off = 0;
+            bool ok = decode_current();
+            s_jpeg = scratch;
+            s_jpeg_len = 0;
+            free(image);
+            if (ok) continue;
+            // Decode failure must run fallback immediately, without another wakeup.
+            fallback = true;
+        }
+        if (!fallback) continue;
+        xSemaphoreTake(s_guard, portMAX_DELAY);
+        bool current = s_job == s_epoch && !s_pending;
+        xSemaphoreGive(s_guard);
+        if (!current) continue;
+        if (try_dir_cover() && decode_current()) continue;
+        if (!try_generic_cover()) show_placeholder();
     }
 }
 
-/**
- * 当前屏上那张封面（460x460 RGB565）
- *
- * 返回的是 cover_art 内部常驻描述符的指针，数据在 PSRAM 的双画布之一里。
- * 还没挂上任何封面时返回 NULL（歌词页据此退回纯色底）。
- */
 const lv_image_dsc_t *cover_art_get_cover_dsc(void)
 {
     return s_visible ? &s_dsc[s_visible_slot] : NULL;
@@ -763,6 +762,8 @@ esp_err_t cover_art_init(void)
     fill_descriptor(&s_dsc[1], s_buf_b);
     s_visible_slot = 0;
 
+    s_guard = xSemaphoreCreateMutex();
+    if (!s_guard) return ESP_ERR_NO_MEM;
     s_wake = xSemaphoreCreateBinary();
     if (s_wake == NULL) {
         return ESP_ERR_NO_MEM;
@@ -780,10 +781,7 @@ esp_err_t cover_art_init(void)
 void cover_art_on_meta(void *user, const espaudiocore_meta_t *meta)
 {
     /* 已经用上预渲染文件：内嵌封面不用再解一遍（省一次 100~1000ms 解码） */
-    if (s_raw_hit) {
-        return;
-    }
-
+    if (!s_task) return;
     (void)user;
     if (meta == NULL || meta->data == NULL || meta->len == 0) {
         return;
@@ -805,78 +803,70 @@ void cover_art_on_meta(void *user, const espaudiocore_meta_t *meta)
         return;
     }
     /* 这里是解码任务上下文（回调里不能阻塞），只做一次 memcpy 就唤醒自己的任务 */
-    memcpy(s_jpeg, meta->data, meta->len);
-    s_jpeg_len = meta->len;
-    /* 立刻标记"本曲目已有封面"：解码大图要几百毫秒到一秒，
-       期间上层的 1.2s 兜底计时不能把目录封面/占位图当成结论。 */
-    s_track_has_cover = true;
-    s_jpeg_off = find_jpeg_soi(s_jpeg, s_jpeg_len);
-    if (s_jpeg_off >= s_jpeg_len) {
-        ESP_LOGW(TAG, "封面里找不到 JPEG SOI（前 4 字节 %02X %02X %02X %02X）", s_jpeg[0], s_jpeg[1],
-                 s_jpeg[2], s_jpeg[3]);
-        s_jpeg_len = 0;
+    xSemaphoreTake(s_guard, portMAX_DELAY);
+    unsigned epoch = s_epoch;
+    bool skip = s_raw_hit;
+    xSemaphoreGive(s_guard);
+    if (skip) return;
+    size_t off = find_jpeg_soi((const uint8_t *)meta->data, meta->len);
+    if (off >= meta->len) return;
+    size_t len = meta->len - off;
+    uint8_t *copy = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!copy) return;
+    memcpy(copy, (const uint8_t *)meta->data + off, len);
+    bool weak = meta->pic_type >= 0 && meta->pic_type != 3;
+    xSemaphoreTake(s_guard, portMAX_DELAY);
+    if (epoch != s_epoch || s_raw_hit || (weak && (s_track_has_cover || (s_pending && !s_jpeg_weak)))) {
+        xSemaphoreGive(s_guard);
+        free(copy);
         return;
     }
-    /* ID3 的 APIC 可能有多张图：pic_type==3 才是"正面封面"，
-       其它（歌手照、乐队照…）先记为弱封面，解码任务会留一个短窗口给正面图。 */
-    s_jpeg_weak = (meta->pic_type >= 0 && meta->pic_type != 3);
-    ESP_LOGI(TAG, "收到封面：type=%s pic=%d mime=%s 帧体 %u 字节，JPEG 头在偏移 %u%s",
-             meta->type ? meta->type : "?", meta->pic_type, meta->mime, (unsigned)meta->len,
-             (unsigned)s_jpeg_off, s_jpeg_weak ? "（非正面图，等待正面封面）" : "");
+    free(s_pending);
+    s_pending = copy;
+    s_pending_len = len;
+    s_jpeg_weak = weak;
+    xSemaphoreGive(s_guard);
     xSemaphoreGive(s_wake);
+}
+
+static void reset_request(const char *path)
+{
+    if (!s_task) return;
+    xSemaphoreTake(s_guard, portMAX_DELAY);
+    ++s_epoch;
+    free(s_pending);
+    s_pending = NULL;
+    s_track_has_cover = s_want_fallback = s_raw_hit = false;
+    strlcpy(s_next_path, path ? path : "", sizeof(s_next_path));
+    s_raw_pending = s_next_path[0] != 0;
+    xSemaphoreGive(s_guard);
+    if (path) xSemaphoreGive(s_wake);
 }
 
 void cover_art_set_track(const char *path)
 {
-    if (path == NULL) {
-        s_track_path[0] = '\0';
-        return;
-    }
-    size_t n = 0;
-    while (path[n] != '\0' && n + 1 < sizeof(s_track_path)) {
-        s_track_path[n] = path[n];
-        n++;
-    }
-    s_track_path[n] = '\0';
-    /* 换歌：本曲目先试预渲染文件（封面任务会立刻被唤醒去读） */
-    s_raw_pending = true;
-    s_raw_hit = false;
-    if (s_wake != NULL) {
-        xSemaphoreGive(s_wake);
-    }
+    reset_request(path);
 }
 
 void cover_art_fallback(void)
 {
-    if (s_wake == NULL) {
-        return;
-    }
-    if (s_track_has_cover) {
-        /* 当前曲目已经定下了背景（内嵌封面或已换成目录封面/占位图）。
-           注意这里不能用 s_visible 判断：换歌时上一张封面还留在屏上，
-           但那已经不属于当前曲目了。 */
-        return;
-    }
-    s_want_fallback = true;
+    if (!s_task) return;
+    xSemaphoreTake(s_guard, portMAX_DELAY);
+    s_want_fallback = !s_track_has_cover;
+    xSemaphoreGive(s_guard);
     xSemaphoreGive(s_wake);
 }
 
 bool cover_art_has_cover(void)
 {
-    return s_track_has_cover;
+    if (!s_task) return false;
+    xSemaphoreTake(s_guard, portMAX_DELAY);
+    bool ready = s_track_has_cover;
+    xSemaphoreGive(s_guard);
+    return ready;
 }
 
 void cover_art_clear(void)
 {
-    /* 只置标志 + 唤醒任务：屏上那张封面故意**不撤**（换歌空档期继续显示上一张），
-       新封面解好后由 commit_canvas() 整体替换；没有封面时兜底链会换成占位图。 */
-    s_jpeg_len = 0;
-    s_jpeg_weak = false;
-    s_want_fallback = false;
-    s_track_has_cover = false;
-    s_raw_pending = false;
-    s_raw_hit = false;
-    if (s_wake != NULL) {
-        xSemaphoreGive(s_wake);
-    }
+    reset_request(NULL);
 }

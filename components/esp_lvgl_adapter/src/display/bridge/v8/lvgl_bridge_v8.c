@@ -101,6 +101,8 @@ typedef struct esp_lv_adapter_display_bridge_v8 {
     void *disp_fb;
     void *draw_fb;
     TaskHandle_t notify_task;
+    uint16_t *te_pixels;  // CO5300 wire order, separate from the LVGL draw buffer
+    SemaphoreHandle_t te_dma_done_sem;   /*!< TE flush DMA completion, task-agnostic */
     TaskHandle_t dummy_draw_wait_task;
     uint32_t dummy_draw_wait_mask;
     bool dummy_draw;
@@ -519,6 +521,29 @@ esp_lv_adapter_display_bridge_t *esp_lv_adapter_display_bridge_v8_create(const e
         return NULL;
     }
 
+    impl->te_dma_done_sem = xSemaphoreCreateBinary();
+    if (!impl->te_dma_done_sem) {
+        ESP_LOGE(TAG, "create TE DMA semaphore failed");
+        if (impl->pipeline.elems) {
+            free(impl->pipeline.elems);
+        }
+        free(impl);
+        return NULL;
+    }
+
+    if (impl->cfg.base.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_TE_SYNC) {
+        size_t size = (size_t)bridge_h_res(impl) * bridge_v_res(impl) * sizeof(uint16_t);
+        impl->te_pixels = heap_caps_aligned_alloc(128, (size + 127) & ~(size_t)127,
+                                                MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+        if (!impl->te_pixels) {
+            vSemaphoreDelete(impl->te_dma_done_sem);
+            free(impl->pipeline.elems);
+            free(impl);
+            return NULL;
+        }
+        ESP_LOGI(TAG, "TE RGB565 DMA buffer: %u bytes", (unsigned)size);
+    }
+
     display_bridge_v8_register_vsync(impl);
 
     return &impl->base;
@@ -541,10 +566,15 @@ static void display_bridge_v8_destroy(esp_lv_adapter_display_bridge_t *bridge)
         esp_lv_adapter_display_bridge_v8_t *impl = (esp_lv_adapter_display_bridge_v8_t *)bridge;
         /* Clear VSync callbacks and free pipeline (owned by bridge) */
         display_bridge_v8_unregister_vsync(impl);
+        heap_caps_free(impl->te_pixels);
         if (impl->pipeline.elems) {
             free(impl->pipeline.elems);
             impl->pipeline.elems = NULL;
             impl->pipeline.elem_count = 0;
+        }
+        if (impl->te_dma_done_sem) {
+            vSemaphoreDelete(impl->te_dma_done_sem);
+            impl->te_dma_done_sem = NULL;
         }
     }
     /* Use unified destroy implementation for v8/v9 compatibility */
@@ -924,7 +954,11 @@ static bool IRAM_ATTR display_bridge_v8_handle_vsync(esp_lv_adapter_display_brid
             display_manager_flush_ready(disp->driver);
         }
         return (need_yield == pdTRUE);
-    } else if (impl->cfg.base.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_TE_SYNC ||
+    } else if (impl->cfg.base.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_TE_SYNC) {
+        // TE flush already waits on te_dma_done_sem. A second task notification
+        // bypasses the adapter's idle delay and starves other LVGL lock users.
+        return (need_yield == pdTRUE);
+    } else if (
                impl->cfg.base.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_FULL ||
                impl->cfg.base.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL ||
                impl->cfg.base.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_DOUBLE_FULL ||
@@ -1065,6 +1099,9 @@ static bool IRAM_ATTR display_bridge_v8_on_io_color_trans_done(esp_lcd_panel_io_
     display_bridge_v8_signal_dummy_draw_event(impl, ESP_LV_ADAPTER_DUMMY_DRAW_EVT_COLOR_DONE, &need_yield);
     if (impl->cfg.te_ctx) {
         esp_lv_adapter_te_sync_record_tx_done(impl->cfg.te_ctx);
+        if (impl->te_dma_done_sem) {
+            xSemaphoreGiveFromISR(impl->te_dma_done_sem, &need_yield);
+        }
     }
     if (impl->dummy_draw && impl->cfg.dummy_draw_cbs.on_color_trans_done) {
         lv_disp_t *disp = impl->cfg.lv_disp ? impl->cfg.lv_disp : lv_disp_get_default();
@@ -1252,21 +1289,27 @@ static void display_bridge_v8_flush_gpio_te(esp_lv_adapter_display_bridge_v8_t *
         esp_lv_adapter_te_sync_begin_frame(impl->cfg.te_ctx);
     }
 
-    /* Prepare pixel data before waiting for TE to avoid window jitter */
-    size_t flush_size = (size_t)lv_area_get_size(area) * bridge_color_bytes(impl);
-#if CONFIG_SOC_PPA_SUPPORTED || ESP_LV_ADAPTER_DMA2D_SUPPORTED
-    display_cache_msync_range(color_map, flush_size, hw_resource.data_cache_line_size);
-#else
-    display_cache_msync_range(color_map, flush_size, impl->cache_line_size);
-#endif
+    // Keep native LVGL pixels intact across partial refreshes and retries.
+    const size_t pixels = lv_area_get_size(area);
+    const uint16_t *src = (const uint16_t *)color_map;
+    for (size_t i = 0; i < pixels; ++i) {
+        impl->te_pixels[i] = LV_COLOR_16_SWAP ? src[i] : __builtin_bswap16(src[i]);
+    }
+    color_map = (uint8_t *)impl->te_pixels;
+    display_cache_msync_range(color_map, pixels * sizeof(uint16_t), impl->cache_line_size);
 
     /* Wait for TE signal to avoid tearing */
     if (impl->cfg.te_ctx) {
-        esp_lv_adapter_te_sync_wait_for_vsync(impl->cfg.te_ctx);
+        (void)esp_lv_adapter_te_sync_wait_for_vsync(impl->cfg.te_ctx);
     }
 
     if (impl->cfg.te_ctx) {
         esp_lv_adapter_te_sync_record_tx_start(impl->cfg.te_ctx);
+    }
+
+    /* Drop any stale completion before starting the transfer. */
+    if (impl->te_dma_done_sem) {
+        (void)xSemaphoreTake(impl->te_dma_done_sem, 0);
     }
 
     esp_err_t ret = esp_lcd_panel_draw_bitmap(panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, color_map);
@@ -1277,9 +1320,14 @@ static void display_bridge_v8_flush_gpio_te(esp_lv_adapter_display_bridge_v8_t *
         return;
     }
 
-    /* Wait for transmission to complete */
-    ulTaskNotifyValueClear(NULL, ULONG_MAX);
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    /* Wait for transmission to complete. The dedicated semaphore works no
+       matter which task called the flush (e.g. app_main's first lv_refr_now). */
+    if (impl->te_dma_done_sem) {
+        BaseType_t completed = xSemaphoreTake(impl->te_dma_done_sem, pdMS_TO_TICKS(100));
+        if (completed != pdTRUE) {
+            ESP_LOGW(TAG, "TE DMA completion wait timed out");
+        }
+    }
 
     display_manager_flush_ready(drv);
 }

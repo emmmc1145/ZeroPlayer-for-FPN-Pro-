@@ -32,7 +32,7 @@ static const char *TAG = "menu_list";
 #define ROW_W        412
 #define ROW_H        96
 #define ROW_GAP      18
-#define ROW_RADIUS   20
+#define ROW_RADIUS   UI_THEME(20, 24)
 #define LIST_Y       (HEAD_H + 8)             /* = 80，三行铺到 404 */
 
 /* ---- 配色（与网格菜单、列表页一致） ---- */
@@ -41,7 +41,7 @@ static const char *TAG = "menu_list";
 #define COLOR_ROW_ON   MUSIC_SURFACE
 #define COLOR_TEXT     MUSIC_WHITE
 #define COLOR_DIM      MUSIC_MUTED
-#define COLOR_ACCENT   MUSIC_MINT
+#define COLOR_ACCENT   MUSIC_PRIMARY
 
 static lv_obj_t *s_scr;
 static bool s_visible;
@@ -117,17 +117,19 @@ static lv_obj_t *make_item(int index, const char *symbol, const char *text, lv_e
     lv_obj_set_style_bg_color(row, lv_color_hex(COLOR_ROW_ON), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(row, ROW_RADIUS, 0);
-    lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_border_color(row, lv_color_hex(MUSIC_LINE), 0);
+    if (!music_theme_md3()) {
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(MUSIC_LINE), 0);
+        lv_obj_set_style_border_opa(row, LV_OPA_COVER, 0);
+    }
     lv_obj_set_style_bg_color(row, lv_color_hex(MUSIC_PRESSED), LV_STATE_PRESSED);
-    lv_obj_set_style_border_opa(row, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(row, false);
     lv_obj_set_clickable(row, true);
 
     lv_obj_t *icon = lv_label_create(row);
     lv_label_set_text(icon, symbol);
     lv_obj_set_style_text_font(icon, &lv_font_montserrat_32, 0); /* 内置符号字体 */
-    const uint32_t tint = index == 0 ? MUSIC_SKY : index == 1 ? MUSIC_MINT : MUSIC_LILAC;
+    const uint32_t tint = index == 0 ? MUSIC_SECONDARY : index == 1 ? MUSIC_PRIMARY : MUSIC_TERTIARY;
     lv_obj_set_style_text_color(icon, lv_color_hex(tint), 0);
     lv_obj_set_size(icon, 60, 60);
     lv_obj_set_style_radius(icon, 18, 0);

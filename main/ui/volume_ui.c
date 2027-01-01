@@ -4,6 +4,7 @@
  * 设计参考手机：右侧浮出一个胶囊面板，图标 + 竖向轨道 + 百分比，1.6 秒后淡出。
  * 放在 lv_layer_top() 上，与当前屏幕无关；只在按键改音量时出现，平时不占视线。
  */
+#include "ui/music_palette.h"
 #include "ui/volume_ui.h"
 
 #include "esp_log.h"
@@ -11,11 +12,11 @@
 static const char *TAG = "volume_ui";
 
 /* ---- 配色（与播放器界面同一套）---- */
-#define COLOR_PANEL_BG   0x141A24
-#define COLOR_PANEL_BD   0x2A3342
-#define COLOR_TRACK      0x2A3342
-#define COLOR_FILL       0x4CC2FF
-#define COLOR_TEXT       0xE6EDF3
+#define COLOR_PANEL_BG   UI_THEME(0x141A24, MUSIC_SURFACE)
+#define COLOR_PANEL_BD   UI_THEME(0x2A3342, MUSIC_LINE)
+#define COLOR_TRACK      UI_THEME(0x2A3342, MUSIC_LINE)
+#define COLOR_FILL       UI_THEME(0x4CC2FF, MUSIC_PRIMARY)
+#define COLOR_TEXT       UI_THEME(0xE6EDF3, MUSIC_WHITE)
 
 /* ---- 尺寸：460×460 屏，右侧留 14px 边距 ---- */
 #define PANEL_W          62

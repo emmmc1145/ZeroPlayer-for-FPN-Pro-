@@ -32,22 +32,23 @@
 
 /* ---------------- 配色 ---------------- */
 #include "ui/music_palette.h"
+#include "ui/turntable.h"
 #define COLOR_BG      MUSIC_BG
-#define COLOR_ICON    0xF7F9FC /* 图标与圆环：设计稿里接近纯白 */
-#define COLOR_TEXT    0xDCE2EE /* 时间文字 */
+#define COLOR_ICON    UI_THEME(0xF7F9FC, MUSIC_WHITE)
+#define COLOR_TEXT    UI_THEME(0xDCE2EE, MUSIC_WHITE) /* 时间文字 */
 /* 提示条（解码失败等）：深一档的卡片色，和背景拉开但不出戏 */
-#define COLOR_TOAST_BG   0x1E2633
-#define COLOR_TOAST_BD   0x44506A
-#define COLOR_TOAST_TEXT 0xF2F6FF
+#define COLOR_TOAST_BG   UI_THEME(0x1E2633, MUSIC_HIGH)
+#define COLOR_TOAST_BD   UI_THEME(0x44506A, MUSIC_LINE)
+#define COLOR_TOAST_TEXT UI_THEME(0xF2F6FF, MUSIC_WHITE)
 /* 进度条真正表达的是"已播放 / 未播放"两段：底色是还没走到的那一段，
    必须是中性灰（深色背景上像一条空缺轨道），亮色只留给已播放部分。 */
-#define COLOR_BAR_BG  0x465461
-#define COLOR_BAR_FG  MUSIC_MINT
+#define COLOR_BAR_BG  UI_THEME(0x465461, MUSIC_LINE)
+#define COLOR_BAR_FG  MUSIC_PRIMARY
 /* 顶部曲目信息：歌名纯白，副行（格式/采样率/位深）压到浅灰，别和歌名抢注意力 */
-#define COLOR_TITLE   0xFFFFFF
-#define COLOR_META    0xC2CAD6 /* 演唱者：比歌名暗一点，但在任何封面上都读得清 */
-#define COLOR_META_DIM 0x99A3B2 /* 文件信息行：再暗一档，仍保证可读（原来是 0x6C7686，太淡） */
-#define COLOR_ORDER_ON MUSIC_MINT /* 播放顺序图标的"已开启"色（单曲/随机） */
+#define COLOR_TITLE   UI_THEME(0xFFFFFF, MUSIC_WHITE)
+#define COLOR_META    UI_THEME(0xC2CAD6, MUSIC_MUTED) /* 演唱者：比歌名暗一点，但在任何封面上都读得清 */
+#define COLOR_META_DIM UI_THEME(0x99A3B2, MUSIC_MUTED)
+#define COLOR_ORDER_ON MUSIC_PRIMARY /* 播放顺序图标的"已开启"色（单曲/随机） */
 
 #define FADE_MS       130
 #define UI_ANIM_SELFTEST 0 /* 临时：自动开关控制层测帧时间，验完改 0 */
@@ -58,12 +59,11 @@
 #define ROW_MAIN_Y    228  /* 上一首/播放/下一首 这一排的垂直中心 */
 #define X_PREV        74   /* 上一首图标中心 X */
 #define X_NEXT        386  /* 下一首图标中心 X */
-#define PLAY_RING_D   100  /* 播放按钮圆环直径 */
 #define ROW_TIME_Y    318  /* 时间文字中心 Y */
 #define X_EDGE        24   /* 左右安全边 */
 #define BAR_Y         348  /* 进度条中心 Y */
-#define BAR_H         6    /* 进度条高度（设计稿是细长胶囊） */
-#define BAR_EXPANDED_H 20
+#define BAR_H         UI_THEME(6, 12)
+#define BAR_EXPANDED_H UI_THEME(20, 16)
 #define BAR_W         (SCR_W - X_EDGE * 2)
 #define ROW_BOTTOM_Y  424  /* 循环/菜单图标中心 Y */
 #define TITLE_Y       26   /* 歌名标签上边距 */
@@ -107,6 +107,7 @@ static bool s_dragging;
 static lv_obj_t *s_time_cur;
 static lv_obj_t *s_time_total;
 static lv_obj_t *s_play_sym;
+static lv_obj_t *s_skip[2];
 static bool s_playing;
 static bool s_ui_visible = true;  /* 控制界面是否可见（点背景切换） */
 static lv_anim_t s_ui_anim;
@@ -131,26 +132,8 @@ static lv_obj_t *create_icon(lv_obj_t *parent, const char *symbol, const lv_font
 
 static lv_obj_t *create_play_button(lv_obj_t *parent, int32_t cx, int32_t cy)
 {
-    static const lv_style_prop_t props[] = { LV_STYLE_TRANSFORM_ZOOM, LV_STYLE_BG_OPA, 0 };
-    static lv_style_transition_dsc_t press, release;
-    lv_style_transition_dsc_init(&press, props, lv_anim_path_ease_out, 80, 0, NULL);
-    lv_style_transition_dsc_init(&release, props, lv_anim_path_ease_out, 160, 0, NULL);
-
     lv_obj_t *ring = lv_obj_create(parent);
     lv_obj_remove_style_all(ring);
-    lv_obj_set_size(ring, PLAY_RING_D, PLAY_RING_D);
-    lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(ring, 2, 0);
-    lv_obj_set_style_border_color(ring, lv_color_white(), 0);
-    lv_obj_set_style_bg_color(ring, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_opa(ring, LV_OPA_20, LV_STATE_PRESSED);
-    lv_obj_set_style_transform_pivot_x(ring, PLAY_RING_D / 2, 0);
-    lv_obj_set_style_transform_pivot_y(ring, PLAY_RING_D / 2, 0);
-    lv_obj_set_style_transform_zoom(ring, LV_IMG_ZOOM_NONE, 0);
-    lv_obj_set_style_transform_zoom(ring, 230, LV_STATE_PRESSED);
-    lv_obj_set_style_transition(ring, &press, LV_STATE_PRESSED);
-    lv_obj_set_style_transition(ring, &release, 0);
     lv_obj_set_scrollable(ring, false);
     lv_obj_set_style_pad_all(ring, 0, 0);
     lv_obj_align(ring, LV_ALIGN_CENTER, cx - SCR_W / 2, cy - SCR_H / 2);
@@ -186,7 +169,7 @@ static void bar_position(int64_t ms)
     if (ms > s_seek_duration) ms = s_seek_duration;
     int width = (int)((ms * BAR_W + s_seek_duration / 2) / s_seek_duration);
     lv_obj_set_width(s_bar_fill, width);
-    lv_obj_align(s_knob, LV_ALIGN_LEFT_MID, X_EDGE + width - 15, BAR_Y - SCR_H / 2);
+    lv_obj_align(s_knob, LV_ALIGN_LEFT_MID, X_EDGE + width - UI_THEME(15, 3), BAR_Y - SCR_H / 2);
 }
 
 static void collapse_bar(void)
@@ -319,11 +302,30 @@ static void ui_fade_done_cb(lv_anim_t *a)
 }
 
 /** 切换控制界面的显示/隐藏（点屏幕空白处触发） */
+static bool deck_enabled;
+
+void player_ui_apply_layout(void)
+{
+    if (!s_ui) return;
+    lv_anim_del(s_ui, ui_opa_anim_cb);
+    deck_enabled = music_vinyl() && turntable_create(s_scr, s_ui);
+    if (deck_enabled) {
+        turntable_cover(lv_image_get_src(s_cover));
+        turntable_play(s_playing);
+        turntable_order(s_order);
+        turntable_show(true);
+    } else turntable_destroy();
+    s_ui_visible = !deck_enabled;
+    lv_obj_set_hidden(s_ui, deck_enabled);
+    ui_opa_anim_cb(s_ui, LV_OPA_COVER);
+}
+
 static void toggle_controls(void)
 {
     if (s_ui == NULL) {
         return;
     }
+    if (deck_enabled) return;
     if (s_ui_visible && (!s_cover || !lv_image_get_src(s_cover))) return;
     s_ui_visible = !s_ui_visible;
     if (s_ui_visible) {
@@ -353,7 +355,15 @@ static void screen_clicked_cb(lv_event_t *e)
         return;
     }
     if (s_seek_session) collapse_bar();
-    else toggle_controls();
+    else if (deck_enabled) {
+        lv_point_t pt;
+        lv_indev_get_point(lv_indev_get_act(), &pt);
+        turntable_panel(pt.y >= 345 && pt.x >= 380);
+        if (pt.y >= 345 && pt.x < 80)
+            player_ui_dispatch_action(PLAYER_UI_ACT_PLAY_PAUSE);
+        else if (pt.x < 90 && pt.y < 90)
+            local_eq_ui_show();
+    } else toggle_controls();
 }
 
 #if UI_ANIM_SELFTEST
@@ -375,6 +385,7 @@ static void anim_selftest_cb(lv_timer_t *t)
  */
 static void player_swipe_cb(lv_dir_t dir)
 {
+    turntable_panel(false);
     collapse_bar();
     if (lyrics_ui_is_visible() || list_ui_is_visible() || menu_ui_is_visible() ||
         menu_list_ui_is_visible() || online_ui_is_visible()) {
@@ -418,12 +429,57 @@ static const lv_font_t *title_font(void)
     return font ? font : sub_font();
 }
 
+void player_ui_apply_theme(void)
+{
+    if (!s_scr) return;
+    const bool md3 = music_theme_md3();
+    lv_obj_set_style_bg_opa(s_ui, md3 ? LV_OPA_60 : LV_OPA_50, 0);
+    lv_obj_t *ring = lv_obj_get_parent(s_play_sym);
+    lv_obj_set_size(ring, md3 ? 132 : 100, md3 ? 96 : 100);
+    lv_obj_set_style_border_width(ring, md3 ? 0 : 2, 0);
+    lv_obj_set_style_border_color(ring, lv_color_white(), 0);
+    lv_obj_set_style_bg_color(ring, md3 ? lv_color_hex(MUSIC_PRIMARY) : lv_color_white(), 0);
+    lv_obj_set_style_bg_color(ring, md3 ? lv_color_hex(MUSIC_ON_SELECTED) : lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(ring, md3 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(ring, md3 ? LV_OPA_COVER : LV_OPA_20, LV_STATE_PRESSED);
+    for (unsigned i = 0; i < 2; ++i) {
+        lv_obj_t *skip = s_skip[i];
+        lv_obj_set_style_text_color(skip, lv_color_hex(COLOR_ICON), 0);
+        lv_obj_set_style_pad_hor(skip, md3 ? 20 : 0, 0);
+        lv_obj_set_style_pad_ver(skip, md3 ? 14 : 0, 0);
+        lv_obj_set_style_radius(skip, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(skip, lv_color_hex(MUSIC_SECONDARY_BG), 0);
+        lv_obj_set_style_bg_opa(skip, md3 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(skip, md3 ? LV_OPA_70 : LV_OPA_TRANSP, LV_STATE_PRESSED);
+        lv_obj_set_style_text_opa(skip, md3 ? LV_OPA_COVER : LV_OPA_60, LV_STATE_PRESSED);
+        lv_obj_set_ext_click_area(skip, md3 ? 12 : 28);
+    }
+    bar_height(s_bar, BAR_H);
+    lv_obj_set_size(s_knob, md3 ? 6 : 30, md3 ? 32 : 30);
+    lv_obj_set_style_text_color(s_menu_icon, lv_color_hex(COLOR_ICON), 0);
+    lv_obj_set_style_bg_color(s_scr, lv_color_hex(COLOR_BG), 0);
+    lv_obj_set_style_text_color(s_title, lv_color_hex(COLOR_TITLE), 0);
+    lv_obj_set_style_text_color(s_meta, lv_color_hex(COLOR_META), 0);
+    lv_obj_set_style_text_color(s_info, lv_color_hex(COLOR_META_DIM), 0);
+    lv_obj_set_style_text_color(s_play_sym, md3 ? lv_color_hex(MUSIC_INK) : lv_color_white(), 0);
+    lv_obj_set_style_text_color(s_time_cur, lv_color_hex(COLOR_TEXT), 0);
+    lv_obj_set_style_text_color(s_time_total, lv_color_hex(COLOR_TEXT), 0);
+    lv_obj_set_style_bg_color(s_bar, lv_color_hex(COLOR_BAR_BG), 0);
+    lv_obj_set_style_bg_color(s_bar_fill, lv_color_hex(COLOR_BAR_FG), 0);
+    lv_obj_set_style_bg_color(s_knob, md3 ? lv_color_hex(MUSIC_ON_SELECTED) : lv_color_white(), 0);
+    lv_obj_set_style_text_color(s_order_badge, lv_color_hex(COLOR_ORDER_ON), 0);
+    lv_obj_set_style_bg_color(s_toast, lv_color_hex(COLOR_TOAST_BG), 0);
+    lv_obj_set_style_border_color(s_toast, lv_color_hex(COLOR_TOAST_BD), 0);
+    lv_obj_set_style_text_color(s_toast_label, lv_color_hex(COLOR_TOAST_TEXT), 0);
+    player_ui_set_playing(s_playing);
+    player_ui_set_order(s_order);
+}
+
 void player_ui_show(void)
 {
     s_scr = lv_obj_create(NULL); /* 独立屏幕：自动把旧界面藏起来 */
     lv_obj_remove_style_all(s_scr);
     lv_obj_set_size(s_scr, SCR_W, SCR_H);
-    lv_obj_set_style_bg_color(s_scr, lv_color_hex(COLOR_BG), 0);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(s_scr, false);
     /* 屏幕本身可点：点在没有控件的空白处时由它接管，用来收起/唤出控制层 */
@@ -450,7 +506,6 @@ void player_ui_show(void)
     lv_obj_set_size(s_ui, SCR_W, SCR_H);
     lv_obj_set_pos(s_ui, 0, 0);
     lv_obj_set_style_bg_color(s_ui, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_ui, LV_OPA_50, 0);
     lv_obj_set_clickable(s_ui, false);
     lv_obj_set_scrollable(s_ui, false);
 
@@ -467,7 +522,6 @@ void player_ui_show(void)
     lv_label_set_long_mode(s_title, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     lv_obj_set_style_anim_duration(s_title, 12000, 0);
     lv_obj_set_style_text_align(s_title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_title, lv_color_hex(COLOR_TITLE), 0);
     lv_obj_set_style_text_font(s_title, title_font(), 0);
     lv_obj_align(s_title, LV_ALIGN_TOP_MID, 0, TITLE_Y);
 
@@ -478,7 +532,6 @@ void player_ui_show(void)
     lv_obj_set_height(s_meta, META_H);
     lv_label_set_long_mode(s_meta, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(s_meta, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_meta, lv_color_hex(COLOR_META), 0);
     lv_obj_set_style_text_font(s_meta, sub_font(), 0);
     lv_obj_align(s_meta, LV_ALIGN_TOP_MID, 0, META_Y);
 
@@ -490,7 +543,6 @@ void player_ui_show(void)
     lv_obj_set_height(s_info, META_H);
     lv_label_set_long_mode(s_info, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(s_info, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_info, lv_color_hex(COLOR_META_DIM), 0);
     lv_obj_set_style_text_font(s_info, sub_font(), 0);
     lv_obj_align(s_info, LV_ALIGN_TOP_MID, 0, INFO_Y);
 
@@ -500,8 +552,8 @@ void player_ui_show(void)
     lv_obj_t *next = create_icon(s_ui, LV_SYMBOL_NEXT, &lv_font_montserrat_40, COLOR_ICON, X_NEXT,
                                  ROW_MAIN_Y);
     /* 图标字形本身很小，外扩点击区域，手指才好点中 */
-    lv_obj_set_ext_click_area(prev, 28);
-    lv_obj_set_ext_click_area(next, 28);
+    s_skip[0] = prev;
+    s_skip[1] = next;
     lv_obj_set_clickable(prev, true);
     lv_obj_set_clickable(next, true);
     lv_obj_add_event_cb(prev, prev_next_clicked_cb, LV_EVENT_CLICKED,
@@ -509,16 +561,12 @@ void player_ui_show(void)
     lv_obj_add_event_cb(next, prev_next_clicked_cb, LV_EVENT_CLICKED,
                         (void *)(intptr_t)PLAYER_UI_ACT_NEXT);
     /* 按压反馈：按下时缩到 95% 并压暗，触摸链路延迟压下来之后靠它给手感 */
-    press_feedback_attach(prev);
-    press_feedback_attach(next);
 
     lv_obj_t *ring = create_play_button(s_ui, SCR_W / 2, ROW_MAIN_Y);
     s_play_sym = lv_label_create(ring);
     lv_obj_remove_style_all(s_play_sym);
     lv_obj_set_style_text_font(s_play_sym, &lv_font_montserrat_40, 0);
-    lv_obj_set_style_text_color(s_play_sym, lv_color_white(), 0);
     lv_obj_set_clickable(s_play_sym, false);
-    player_ui_set_playing(s_playing);
     lv_obj_add_event_cb(ring, play_clicked_cb, LV_EVENT_CLICKED, NULL);
 
     /* ---- 时间：左当前 / 右总长 ---- */
@@ -526,14 +574,12 @@ void player_ui_show(void)
     lv_obj_remove_style_all(s_time_cur);
     lv_label_set_text(s_time_cur, "0:00");
     lv_obj_set_style_text_font(s_time_cur, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_time_cur, lv_color_hex(COLOR_TEXT), 0);
     lv_obj_align(s_time_cur, LV_ALIGN_TOP_LEFT, X_EDGE, ROW_TIME_Y - 12);
 
     s_time_total = lv_label_create(s_ui);
     lv_obj_remove_style_all(s_time_total);
     lv_label_set_text(s_time_total, "0:00");
     lv_obj_set_style_text_font(s_time_total, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_time_total, lv_color_hex(COLOR_TEXT), 0);
     lv_obj_align(s_time_total, LV_ALIGN_TOP_RIGHT, -X_EDGE, ROW_TIME_Y - 12);
 
     /* ---- 进度条：底色胶囊 + 内部已播放条 ---- */
@@ -541,7 +587,6 @@ void player_ui_show(void)
     lv_obj_remove_style_all(s_bar);
     lv_obj_set_size(s_bar, BAR_W, BAR_H);
     lv_obj_set_style_radius(s_bar, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_bar, lv_color_hex(COLOR_BAR_BG), 0);
     lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(s_bar, false);
     lv_obj_set_ext_click_area(s_bar, 18);
@@ -552,7 +597,6 @@ void player_ui_show(void)
     lv_obj_remove_style_all(s_bar_fill);
     lv_obj_set_size(s_bar_fill, 0, BAR_H);
     lv_obj_set_style_radius(s_bar_fill, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_bar_fill, lv_color_hex(COLOR_BAR_FG), 0);
     lv_obj_set_style_bg_opa(s_bar_fill, LV_OPA_COVER, 0);
     lv_obj_set_clickable(s_bar_fill, false);
     lv_obj_set_scrollable(s_bar_fill, false);
@@ -560,9 +604,7 @@ void player_ui_show(void)
 
     s_knob = lv_obj_create(s_ui);
     lv_obj_remove_style_all(s_knob);
-    lv_obj_set_size(s_knob, 30, 30);
     lv_obj_set_style_radius(s_knob, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_knob, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(s_knob, LV_OPA_COVER, 0);
     lv_obj_set_clickable(s_knob, false);
     lv_obj_set_scrollable(s_knob, false);
@@ -581,7 +623,6 @@ void player_ui_show(void)
     lv_obj_remove_style_all(s_order_badge);
     lv_label_set_text(s_order_badge, "1");
     lv_obj_set_style_text_font(s_order_badge, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_order_badge, lv_color_hex(COLOR_ORDER_ON), 0);
     lv_obj_align(s_order_badge, LV_ALIGN_BOTTOM_RIGHT, 1, 1);
     lv_obj_set_hidden(s_order_badge, true);
 
@@ -598,11 +639,9 @@ void player_ui_show(void)
     lv_obj_remove_style_all(s_toast);
     lv_obj_set_size(s_toast, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_max_width(s_toast, SCR_W - 40, 0);
-    lv_obj_set_style_bg_color(s_toast, lv_color_hex(COLOR_TOAST_BG), 0);
     lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_toast, 12, 0);
     lv_obj_set_style_border_width(s_toast, 1, 0);
-    lv_obj_set_style_border_color(s_toast, lv_color_hex(COLOR_TOAST_BD), 0);
     lv_obj_set_style_pad_hor(s_toast, 16, 0);
     lv_obj_set_style_pad_ver(s_toast, 10, 0);
     /* 提示条绝不拦截触摸：否则弹出来那几秒按钮全点不动 */
@@ -611,13 +650,14 @@ void player_ui_show(void)
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, 14);
 
     s_toast_label = lv_label_create(s_toast);
-    lv_obj_set_style_text_color(s_toast_label, lv_color_hex(COLOR_TOAST_TEXT), 0);
     lv_obj_set_style_text_align(s_toast_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_toast_label, &lv_font_montserrat_16, 0);
     lv_label_set_text(s_toast_label, "");
     lv_obj_center(s_toast_label);
     lv_obj_set_hidden(s_toast, true);
 
+    player_ui_apply_theme();
+    player_ui_apply_layout();
     lv_screen_load(s_scr);
 
     /* 播放页稳定之后，把歌曲列表页在后台预建好：左滑进来直接上屏，不再现场铺 64 行 */
@@ -708,8 +748,10 @@ void player_ui_set_playing(bool playing)
 {
     if (s_seek_session && s_seek_session != music_player_seek_session()) collapse_bar();
     s_playing = playing;
+    turntable_play(playing);
     if (quick_panel_visible()) player_ui_refresh_quick_panel();
     if (s_play_sym) {
+        lv_obj_set_style_radius(lv_obj_get_parent(s_play_sym), playing && music_theme_md3() ? 28 : LV_RADIUS_CIRCLE, 0);
         lv_label_set_text_static(s_play_sym, playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
         lv_obj_align(s_play_sym, LV_ALIGN_CENTER, playing ? 0 : 2, 2);
     }
@@ -721,6 +763,7 @@ void player_ui_set_order(int order)
         order = 0;
     }
     s_order = order;
+    turntable_order(order);
     if (s_order_icon == NULL) {
         return;
     }
@@ -778,11 +821,12 @@ void player_ui_set_cover(const void *src)
     if (s_cover == NULL) {
         return;
     }
+    turntable_cover(src);
     if (src == NULL) {
         lv_image_set_src(s_cover, NULL);
         if (quick_panel_visible()) quick_panel_cover(NULL);
         lv_obj_set_hidden(s_cover, true);
-        if (!s_ui_visible) toggle_controls();
+        if (!deck_enabled && !s_ui_visible) toggle_controls();
         return;
     }
     /* 画布是 CPU1 上的解码任务写的，而读它的是 CPU0 上的绘制：那份失效由
@@ -797,6 +841,8 @@ void player_ui_set_cover(const void *src)
 
 void player_ui_destroy(void)
 {
+    turntable_destroy();
+    deck_enabled = false;
     /* 歌词页是挂在当前屏幕上的独立页面，屏幕被删之前先把它拆掉（它会引用封面 dsc） */
     if (lyrics_ui_is_visible()) {
         lyrics_ui_hide();

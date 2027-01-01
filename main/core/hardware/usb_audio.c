@@ -1,4 +1,6 @@
+#include "core/music/spectrum.h"
 #include "usb_audio.h"
+#include "core/music/volume_control.h"
 #include "audio/audio_out.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
@@ -12,10 +14,14 @@
 
 #define TAG "usb_audio"
 #define CLOCK_ID 4
+#define FEATURE_ID 2
+#define MASTER_CONTROLS ((AUDIO20_CTRL_RW << AUDIO20_FEATURE_UNIT_CTRL_MUTE_POS) | (AUDIO20_CTRL_RW << AUDIO20_FEATURE_UNIT_CTRL_VOLUME_POS))
+#define VOL_STEP_Q8 128
+#define VOL_MIN_Q8 (-USB_AUDIO_VOLUME_STEPS * VOL_STEP_Q8)
 #define FRAME_BYTES 6
 #define TARGET_BYTES (CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ / 2)
-#define AC_ENTITIES (TUD_AUDIO20_DESC_CLK_SRC_LEN + TUD_AUDIO20_DESC_INPUT_TERM_LEN + TUD_AUDIO20_DESC_OUTPUT_TERM_LEN)
-#define TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_AUDIO20_SPEAKER_MONO_FB_DESC_LEN - TUD_AUDIO20_DESC_FEATURE_UNIT_LEN(1))
+#define AC_ENTITIES (TUD_AUDIO20_DESC_CLK_SRC_LEN + TUD_AUDIO20_DESC_INPUT_TERM_LEN + TUD_AUDIO20_DESC_OUTPUT_TERM_LEN + TUD_AUDIO20_DESC_FEATURE_UNIT_LEN(2))
+#define TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_AUDIO20_SPEAKER_MONO_FB_DESC_LEN - TUD_AUDIO20_DESC_FEATURE_UNIT_LEN(1) + TUD_AUDIO20_DESC_FEATURE_UNIT_LEN(2))
 
 // One read-only clock per boot. Packed little-endian 24-bit stereo, explicit
 // asynchronous feedback. Reserve one extra sample frame per USB interval.
@@ -26,7 +32,8 @@
     TUD_AUDIO20_DESC_CS_AC(0x0200, AUDIO20_FUNC_DESKTOP_SPEAKER, AC_ENTITIES, 0), \
     TUD_AUDIO20_DESC_CLK_SRC(CLOCK_ID, AUDIO20_CLOCK_SOURCE_ATT_INT_FIX_CLK, (AUDIO20_CTRL_R | (AUDIO20_CTRL_R << AUDIO20_CLOCK_SOURCE_CTRL_CLK_VAL_POS)), 0, 0), \
     TUD_AUDIO20_DESC_INPUT_TERM(1, AUDIO_TERM_TYPE_USB_STREAMING, 0, CLOCK_ID, 2, 3, 0, 0, 0), \
-    TUD_AUDIO20_DESC_OUTPUT_TERM(3, AUDIO_TERM_TYPE_OUT_DESKTOP_SPEAKER, 0, 1, CLOCK_ID, 0, 0), \
+    TUD_AUDIO20_DESC_FEATURE_UNIT(FEATURE_ID, 1, 0, MASTER_CONTROLS, 0, 0), \
+    TUD_AUDIO20_DESC_OUTPUT_TERM(3, AUDIO_TERM_TYPE_OUT_DESKTOP_SPEAKER, 0, FEATURE_ID, CLOCK_ID, 0, 0), \
     TUD_AUDIO20_DESC_STD_AS_INT(1, 0, 0, 0), \
     TUD_AUDIO20_DESC_STD_AS_INT(1, 1, 2, 0), \
     TUD_AUDIO20_DESC_CS_AS_INT(1, 0, AUDIO20_FORMAT_TYPE_I, AUDIO20_DATA_FORMAT_TYPE_I_PCM, 2, 3, 0), \
@@ -46,16 +53,16 @@ typedef struct {
 #define PROFILE(pid, label, fs_frames, hs_frames) {pid, "FakePod S31 USB Audio " label, \
     {SPEAKER_CONFIG((fs_frames) * FRAME_BYTES, 1)}, {SPEAKER_CONFIG((hs_frames) * FRAME_BYTES, 4)}}
 static const audio_profile_t profiles[] = {
-    PROFILE(0x4020, "48 kHz", 49, 7),
-    PROFILE(0x4021, "88.2 kHz", 90, 13),
-    PROFILE(0x4022, "96 kHz", 97, 13),
+    PROFILE(0x4030, "48 kHz", 49, 7),
+    PROFILE(0x4031, "88.2 kHz", 90, 13),
+    PROFILE(0x4032, "96 kHz", 97, 13),
 };
 
 static tusb_desc_device_t device = {
     .bLength = sizeof(device), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
     .bDeviceClass = TUSB_CLASS_MISC, .bDeviceSubClass = MISC_SUBCLASS_COMMON,
     .bDeviceProtocol = MISC_PROTOCOL_IAD, .bMaxPacketSize0 = 64,
-    .idVendor = TINYUSB_ESPRESSIF_VID, .bcdDevice = 0x0101,
+    .idVendor = TINYUSB_ESPRESSIF_VID, .bcdDevice = 0x0102,
     .iManufacturer = 1, .iProduct = 2, .bNumConfigurations = 1,
 };
 static const tusb_desc_device_qualifier_t qualifier = {
@@ -123,8 +130,37 @@ static void device_event(tinyusb_event_t *event, void *arg)
     }
 }
 
+// Master channel only. Control requests run serially in the TinyUSB task.
+static atomic_int volume_q8;
+static atomic_uint host_volume_revision;
+
+unsigned usb_audio_volume_position(void)
+{
+    return USB_AUDIO_VOLUME_STEPS + atomic_load(&volume_q8) / VOL_STEP_Q8;
+}
+unsigned usb_audio_volume_revision(void)
+{
+    return atomic_load(&host_volume_revision);
+}
+
+static uint8_t host_mute;
+
 bool tud_audio_get_req_entity_cb(uint8_t port, const tusb_control_request_t *req)
 {
+    if (req->wIndex == (FEATURE_ID << 8)) {
+        if (req->wValue == (AUDIO20_FU_CTRL_MUTE << 8) && req->bRequest == AUDIO20_CS_REQ_CUR)
+            return tud_audio_buffer_and_schedule_control_xfer(port, req, &host_mute, 1);
+        if (req->wValue != (AUDIO20_FU_CTRL_VOLUME << 8)) return false;
+        if (req->bRequest == AUDIO20_CS_REQ_CUR) {
+            int16_t value = atomic_load(&volume_q8);
+            return tud_audio_buffer_and_schedule_control_xfer(port, req, &value, sizeof(value));
+        }
+        if (req->bRequest == AUDIO20_CS_REQ_RANGE) {
+            int16_t range[] = {1, VOL_MIN_Q8, 0, VOL_STEP_Q8};
+            return tud_audio_buffer_and_schedule_control_xfer(port, req, range, sizeof(range));
+        }
+        return false;
+    }
     if (req->wIndex != CLOCK_ID << 8) return false;
     if (req->wValue == AUDIO20_CS_CTRL_CLK_VALID << 8 && req->bRequest == AUDIO20_CS_REQ_CUR) {
         uint8_t valid = 1;
@@ -143,6 +179,23 @@ bool tud_audio_get_req_entity_cb(uint8_t port, const tusb_control_request_t *req
 // Some hosts reassert the selected rate even for a fixed clock.
 bool tud_audio_set_req_entity_cb(uint8_t port, const tusb_control_request_t *req, uint8_t *data)
 {
+    if (req->wIndex == (FEATURE_ID << 8) && req->bRequest == AUDIO20_CS_REQ_CUR) {
+        int old_value = atomic_load(&volume_q8);
+        uint8_t old_mute = host_mute;
+        if (req->wValue == (AUDIO20_FU_CTRL_MUTE << 8) && req->wLength == 1) {
+            host_mute = !!data[0];
+        } else if (req->wValue == (AUDIO20_FU_CTRL_VOLUME << 8) && req->wLength == 2) {
+            int v = (int16_t)tu_unaligned_read16(data);
+            if (v > 0) v = 0;
+            if (v < VOL_MIN_Q8) v = VOL_MIN_Q8;
+            atomic_store(&volume_q8, -((-v + VOL_STEP_Q8/2) / VOL_STEP_Q8) * VOL_STEP_Q8);
+        } else return false;
+        int value = atomic_load(&volume_q8);
+        volume_control_usb_set(-value / VOL_STEP_Q8, host_mute || value == VOL_MIN_Q8);
+        if (value != old_value || host_mute != old_mute)
+            atomic_fetch_add(&host_volume_revision, 1);
+        return true;
+    }
     return req->wIndex == CLOCK_ID << 8 && req->wValue == AUDIO20_CS_CTRL_SAM_FREQ << 8 &&
            req->bRequest == AUDIO20_CS_REQ_CUR && req->wLength == sizeof(rate) &&
            tu_unaligned_read32(data) == rate;
@@ -233,6 +286,8 @@ static void render(void *arg)
             uint32_t now = xTaskGetTickCount();
             last_pcm = now;
             if (signal) last_signal = now;
+            // Packed stereo PCM24 is already left-aligned in the I2S slots.
+            spectrum_feed((const int32_t *)slots, n / FRAME_BYTES, rate, 2);
         }
     }
 }
@@ -257,6 +312,7 @@ esp_err_t usb_audio_start(void)
         .string = strings, .string_count = sizeof(strings) / sizeof(strings[0]),
         .full_speed_config = profile->fs, .high_speed_config = profile->hs,
     };
+    ESP_RETURN_ON_ERROR(volume_control_usb_start(), TAG, "DAC volume");
     ESP_RETURN_ON_ERROR(tinyusb_driver_install(&cfg), TAG, "USB");
     if (xTaskCreatePinnedToCore(render, "uac_pcm", 4608, NULL, 12, NULL, 1) != pdPASS) {
         tinyusb_driver_uninstall();

@@ -50,13 +50,15 @@ static const qspi_amoled_lcd_init_cmd_t s_init_cmds[] = {
     /* cmd, data, data_bytes, delay_ms */
     {0xFE, (const uint8_t[]){0x00}, 1, 0},                              /* 进入命令页 0 */
     {0x11, NULL, 0, 120},                                               /* SLEEP OUT，等 120ms */
+    {0xFE, (const uint8_t[]){0x00}, 1, 0},                              /* 再次选命令页 0（0x11 后确保命令页） */
     {0x35, (const uint8_t[]){0x00}, 1, 0},                              /* 打开 TE 撕裂同步输出 */
-    {0xFE, (const uint8_t[]){0x00}, 1, 0},                              /* 再次选命令页 0 */
     {0xC4, (const uint8_t[]){0x80}, 1, 0},                              /* SPI/QSPI 模式设定 */
     {0x53, (const uint8_t[]){0x20}, 1, 0},                              /* 显示控制 1（BCTRL 等） */
     {0x63, (const uint8_t[]){0xFF}, 1, 0},                              /* HBM 亮度增益 */
-    {0x2A, (const uint8_t[]){0x00, 0x00, 0x01, 0xBF}, 4, 0},            /* CASET：列 0~447（含偏移前的显存宽） */
-    {0x2B, (const uint8_t[]){0x00, 0x00, 0x01, 0x6F}, 4, 0},            /* RASET：行 0~367 */
+    {0x36, (const uint8_t[]){0x00}, 1, 0}, /* RGB after sleep out */
+    {0x3A, (const uint8_t[]){0x55}, 1, 0}, /* RGB565 */
+    {0x2A, (const uint8_t[]){0x00, 0x0A, 0x01, 0xD5}, 4, 0}, /* X 10..469 */
+    {0x2B, (const uint8_t[]){0x00, 0x00, 0x01, 0xCB}, 4, 0}, /* Y 0..459 */
     {0x51, (const uint8_t[]){0x00}, 1, 0},                              /* 亮度 0（全黑启动） */
     {0x29, NULL, 0, 0},                                                 /* DISPON */
     {0x58, (const uint8_t[]){0x07}, 1, 10},                             /* 正常模式亮度档位 */
@@ -92,7 +94,7 @@ esp_err_t display_init(esp_lcd_panel_io_color_trans_done_cb_t flush_done_cb, voi
     esp_lcd_panel_io_handle_t io_handle = NULL;
     esp_lcd_panel_io_spi_config_t io_config =
         QSPI_AMOLED_PANEL_IO_QSPI_CONFIG(DISPLAY_PIN_CS, flush_done_cb, flush_done_ctx);
-    io_config.pclk_hz = DISPLAY_QSPI_PCLK_HZ; /* 宏里默认 80MHz，这里降到 40MHz，理由见 display.h */
+    io_config.pclk_hz = DISPLAY_QSPI_PCLK_HZ; /* 按硬件参考值启用 80MHz，理由见 display.h */
     /* 绘制缓冲放在 PSRAM 时，让 SPI 直接拿 PSRAM 当 DMA 缓冲，
      * 不再往内部 RAM 申请等大的临时缓冲（S31 走 MSPI+GDMA，SOC_PSRAM_DMA_CAPABLE=1）。
      * 代价：PSRAM 带宽要够，所以刷新率上限比内部 RAM 略低。 */

@@ -30,6 +30,8 @@ static const char *TAG = "font_ttf";
 
 /* 标题字号：比正文大 4px，播放页顶部的歌名用它 */
 #define FONT_TTF_HEADING_SIZE 28
+#define FONT_TTF_LYRICS_SIZE 26
+static lv_font_t *s_lyrics;
 
 #define FONT_TTF_PATH_MAX  160
 #define FONT_TTF_NAME_MAX  64
@@ -221,9 +223,9 @@ static lv_font_t *create_ft_font(const char *path, int size)
     return info.font;
 }
 
-esp_err_t font_ttf_init(void)
+esp_err_t font_ttf_prepare(void)
 {
-    font_ttf_deinit();
+    if (s_font || s_font_data) return ESP_ERR_INVALID_STATE;
 
     char name[FONT_TTF_NAME_MAX] = { 0 };
     if (!pick_font_file(name, sizeof(name))) {
@@ -241,14 +243,21 @@ esp_err_t font_ttf_init(void)
     ESP_LOGI(TAG, "加载 %s（%ld 字节，字号 %dpx）", s_path, (long)st.st_size,
              (int)CONFIG_FONT_TTF_SIZE);
 
+    snprintf(s_name, sizeof(s_name), "%s", name);
+    if (st.st_size > 0) cache_font_file((size_t)st.st_size);
+    return ESP_OK;
+}
+
+esp_err_t font_ttf_init(void)
+{
+    if (!s_path[0]) return ESP_ERR_INVALID_STATE;
     /* 位图模式：FreeType 按 24px 光栅化并缓存字形位图（不是矢量轮廓）
      * LVGL 8.4 必须先 lv_freetype_init()（缓存管理器建好后 lv_ft_font_init 才能用） */
     if (!ensure_freetype()) {
         ESP_LOGE(TAG, "FreeType 初始化失败");
-        s_path[0] = '\0';
+        font_ttf_deinit();
         return ESP_FAIL;
     }
-    if (st.st_size > 0) cache_font_file((size_t)st.st_size);
     s_font = create_ft_font(s_path, CONFIG_FONT_TTF_SIZE);
     if (!s_font && s_font_data) {
         heap_caps_free(s_font_data);
@@ -262,7 +271,7 @@ esp_err_t font_ttf_init(void)
         return ESP_FAIL;
     }
 
-    snprintf(s_name, sizeof(s_name), "%s", name);
+
 
     /* 诊断：确认字库是否带中文字形（缺字时界面会画成占位方块） */
     ESP_LOGI(TAG, "字体就绪：行高 %dpx，基线 %dpx", (int)s_font->line_height,
@@ -274,6 +283,10 @@ esp_err_t font_ttf_init(void)
 
 void font_ttf_deinit(void)
 {
+    if (s_lyrics) {
+        lv_ft_font_destroy(s_lyrics);
+        s_lyrics = NULL;
+    }
     if (s_heading != NULL) {
         lv_ft_font_destroy(s_heading);
         s_heading = NULL;
@@ -340,6 +353,16 @@ int font_ttf_prewarm(const char *text, int max_glyphs)
         glyphs++;
     }
     return used;
+}
+
+const lv_font_t *font_ttf_get_lyrics(void)
+{
+    if (!s_font || CONFIG_FONT_TTF_SIZE == FONT_TTF_LYRICS_SIZE) return s_font;
+    if (!s_lyrics) {
+        s_lyrics = create_ft_font(s_path, FONT_TTF_LYRICS_SIZE);
+        if (!s_lyrics) ESP_LOGW(TAG, "26px lyrics unavailable, using body font");
+    }
+    return s_lyrics ? s_lyrics : s_font;
 }
 
 const lv_font_t *font_ttf_get_heading(void)

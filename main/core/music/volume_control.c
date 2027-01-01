@@ -19,6 +19,9 @@
 #include "core/music/volume_control.h"
 
 #include <stdbool.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "core/hardware/audio/audio_out.h"
 #include "core/ui/lvgl_port.h"
@@ -166,8 +169,64 @@ static uint8_t level_to_reg(int level)
 }
 
 /** 把等级写进 DAC：0 级用 PCM_MUTE 真静音，其它级别先解除静音再写音量 */
+static TaskHandle_t usb_worker;
+static atomic_int local_reg, usb_trim, usb_readback = -2;
+
+static void usb_volume_worker(void *arg)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        // Coalesce slider motion. No I2C transactions in USB or I2S callbacks.
+        for (;;) {
+            int base = atomic_load(&local_reg);
+            int trim = atomic_load(&usb_trim);
+            bool mute = base < 0 || trim < 0;
+            int reg = mute ? 255 : base + trim;
+            if (reg > 255) reg = 255;
+            esp_err_t err = mute ? audio_out_set_mute(true) : ESP_OK;
+            if (err == ESP_OK) err = audio_out_set_volume((uint8_t)reg);
+            uint8_t actual = 0;
+            if (err == ESP_OK) err = audio_out_get_volume(&actual);
+            if (err == ESP_OK && actual != reg) err = ESP_FAIL;
+            if (err == ESP_OK && !mute) err = audio_out_set_mute(false);
+            if (err == ESP_OK) {
+                atomic_store(&usb_readback, mute ? -1 : actual);
+                break;
+            }
+            audio_out_set_mute(true);
+            atomic_store(&usb_readback, -2);
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+        }
+    }
+}
+
+esp_err_t volume_control_usb_start(void)
+{
+    atomic_store(&local_reg, s_level ? level_to_reg(s_level) : -1);
+    if (xTaskCreate(usb_volume_worker, "uac_vol", 3072, NULL, 5, &usb_worker) != pdPASS)
+        return ESP_ERR_NO_MEM;
+    xTaskNotifyGive(usb_worker);
+    return ESP_OK;
+}
+
+void volume_control_usb_set(unsigned half_db, bool mute)
+{
+    atomic_store(&usb_trim, mute ? -1 : (int)half_db);
+    xTaskNotifyGive(usb_worker);
+}
+
+int volume_control_usb_readback(void)
+{
+    return atomic_load(&usb_readback);
+}
+
 static void apply_to_dac(int level)
 {
+    if (usb_worker) {
+        atomic_store(&local_reg, level > 0 ? level_to_reg(level) : -1);
+        xTaskNotifyGive(usb_worker);
+        return;
+    }
     if (level <= 0) {
         audio_out_set_mute(true);
         return;

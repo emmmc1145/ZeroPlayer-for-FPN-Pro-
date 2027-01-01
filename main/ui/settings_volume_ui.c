@@ -10,6 +10,7 @@
  * 而默认音量 50 级只有 -30dB（对高灵敏度耳机已经偏小）。现在默认 -12 ~ -60dB，
  * 同一档位听感更响、上限又安全，用户可以自己把量程调成"安静模式"。
  */
+#include "ui/music_palette.h"
 #include "ui/quick_panel.h"
 #include "ui/settings_volume_ui.h"
 
@@ -31,18 +32,18 @@ static const char *TAG = "vol_page";
 #define ROW_W        412
 #define ROW_H        96
 #define ROW_GAP      12
-#define ROW_RADIUS   18
+#define ROW_RADIUS   UI_THEME(18, 24)
 #define LIST_Y       (HEAD_H + 12)   /* 84 */
 #define HINT_Y       (LIST_Y + 3 * (ROW_H + ROW_GAP) + 6)
 
 /* ---- 配色（与设置页一致） ---- */
-#define COLOR_BG      0x000000
-#define COLOR_ROW     0x263041
-#define COLOR_ROW_SEL 0x2F3D52
-#define COLOR_TEXT    0xF2F6FA
-#define COLOR_DIM     0x6C7686
-#define COLOR_ACCENT  0x4CC2FF
-#define COLOR_BORDER  0x3A4A63
+#define COLOR_BG      MUSIC_BG
+#define COLOR_ROW     UI_THEME(0x263041, MUSIC_SURFACE)
+#define COLOR_ROW_SEL UI_THEME(0x2F3D52, MUSIC_SELECTED)
+#define COLOR_TEXT    UI_THEME(0xF2F6FA, MUSIC_WHITE)
+#define COLOR_DIM     UI_THEME(0x6C7686, MUSIC_DIM)
+#define COLOR_ACCENT  UI_THEME(0x4CC2FF, MUSIC_PRIMARY)
+#define COLOR_BORDER  UI_THEME(0x3A4A63, MUSIC_LINE)
 
 /* 三行：0 = 主音量，1 = 最大音量，2 = 最小音量 */
 #define ROW_COUNT     3
